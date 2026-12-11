@@ -1,0 +1,72 @@
+
+@import "tailwindcss";
+
+/* SecureDocs — Police, Forensics & Court Theme */
+
+:root {
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  color: #1e293b;
+  background: #f4f2ed;
+
+  --police-navy: #14243a;
+  --forensic-teal: #087e83;
+  --court-burgundy: #773b45;
+  --evidence-gold: #d5a64a;
+  --workspace: #f4f2ed;
+  --surface: #ffffff;
+  --text-primary: #1e293b;
+  --text-secondary: #64748b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  background: var(--workspace);
+  color: var(--text-primary);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #087e83;
+  color: #ffffff;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #e9e6df;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #a8b2bd;
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}

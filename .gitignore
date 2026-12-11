@@ -1,0 +1,56 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+venv/
+.venv/
+backend/venv/
+backend/.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node.js
+node_modules/
+frontend/node_modules/
+
+# Frontend build output
+dist/
+frontend/dist/
+
+# Logs
+*.log
+logs/
+
+# Project backups
+backups/
+
+# Database backup files
+*.dump
+*.backup
+
+# Digital evidence - NEVER upload real evidence
+backend/evidence_storage/
+backend/uploads/
+backend/storage/
+
+# Local test evidence and generated files
+backend/evidence_test.txt
+backend/evidence_ui_test.txt
+
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Old backup and legacy files
+backend/*_backup*.py
+backend/*_before_*.py
+
+# Old frontend component versions
+frontend/src/components/*_before_*.jsx

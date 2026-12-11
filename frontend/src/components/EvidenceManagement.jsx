@@ -1,0 +1,1137 @@
+import { useEffect, useState } from "react";
+
+import {
+  UploadCloud,
+  FileText,
+  Download,
+  ShieldCheck,
+  RefreshCw,
+  FolderOpen,
+  Clock3,
+  HardDrive,
+  Search,
+  AlertCircle,
+  CheckCircle2,
+  FileWarning,
+  History,
+  ShieldAlert,
+  X,
+  Upload,
+  Check,
+} from "lucide-react";
+
+import api from "../api";
+
+
+const MAX_FILE_SIZE = 50 * 1024 * 1024;
+
+const ALLOWED_EXTENSIONS = [
+  ".pdf", ".jpg", ".jpeg", ".png", ".gif",
+  ".mp4", ".mov", ".avi", ".doc", ".docx",
+  ".txt", ".xlsx", ".csv", ".zip"
+];
+
+
+function formatFileSize(bytes) {
+  if (!bytes) return "0 Bytes";
+
+  const units = ["Bytes", "KB", "MB", "GB"];
+  const index = Math.floor(Math.log(bytes) / Math.log(1024));
+
+  return (
+    (bytes / Math.pow(1024, index)).toFixed(2) +
+    " " +
+    units[index]
+  );
+}
+
+
+function formatDate(value) {
+  if (!value) return "—";
+
+  return new Date(value).toLocaleString();
+}
+
+
+function getFileExtension(filename = "") {
+  const dotIndex = filename.lastIndexOf(".");
+  return dotIndex >= 0 ? filename.substring(dotIndex).toLowerCase() : "";
+}
+
+
+// ---------------------------------------
+// EVIDENCE MANAGEMENT
+// ---------------------------------------
+
+function EvidenceManagement() {
+
+  const [cases, setCases] = useState([]);
+  const [evidence, setEvidence] = useState([]);
+
+  const [selectedCase, setSelectedCase] = useState("");
+  const [selectedFile, setSelectedFile] = useState(null);
+
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState("");
+
+  // Version history state
+  const [versionEvidence, setVersionEvidence] = useState(null);
+  const [versions, setVersions] = useState([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionError, setVersionError] = useState("");
+  const [versionSuccess, setVersionSuccess] = useState("");
+  const [versionFile, setVersionFile] = useState(null);
+  const [changeDescription, setChangeDescription] = useState("");
+  const [versionUploading, setVersionUploading] = useState(false);
+  const [versionBusyId, setVersionBusyId] = useState("");
+
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+
+  // ---------------------------------------
+  // LOAD CASES AND EVIDENCE
+  // ---------------------------------------
+
+  async function loadData() {
+
+    setLoading(true);
+    setError("");
+
+    try {
+
+      const [caseResponse, evidenceResponse] = await Promise.all([
+        api.get("/cases/"),
+        api.get("/evidence/")
+      ]);
+
+      setCases(
+        Array.isArray(caseResponse.data?.cases)
+          ? caseResponse.data.cases
+          : []
+      );
+
+      setEvidence(
+        Array.isArray(evidenceResponse.data?.evidence)
+          ? evidenceResponse.data.evidence
+          : []
+      );
+
+    } catch (err) {
+
+      console.error("Evidence loading error:", err);
+
+      setError(
+        err.response?.data?.detail ||
+        "Unable to load evidence. Please check your server connection."
+      );
+
+    } finally {
+      setLoading(false);
+    }
+  }
+
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+
+  // ---------------------------------------
+  // UPLOAD EVIDENCE
+  // ---------------------------------------
+
+  async function handleUpload(event) {
+
+    event.preventDefault();
+
+    setError("");
+    setSuccess("");
+
+    if (!selectedCase) {
+      setError("Please select an investigation case.");
+      return;
+    }
+
+    if (!selectedFile) {
+      setError("Please choose a file to upload.");
+      return;
+    }
+
+    if (selectedFile.size === 0) {
+      setError("Empty files cannot be uploaded.");
+      return;
+    }
+
+    if (selectedFile.size > MAX_FILE_SIZE) {
+      setError("File size must not exceed 50 MB.");
+      return;
+    }
+
+    const extension = getFileExtension(selectedFile.name);
+
+    if (!ALLOWED_EXTENSIONS.includes(extension)) {
+      setError("This file type is not supported.");
+      return;
+    }
+
+    const formData = new FormData();
+
+    formData.append("case_id", selectedCase);
+    formData.append("file", selectedFile);
+
+    setUploading(true);
+
+    try {
+
+      const response = await api.post(
+        "/evidence/upload",
+        formData,
+        {
+          headers: {
+            "Content-Type": "multipart/form-data"
+          }
+        }
+      );
+
+      setSuccess(
+        `Evidence uploaded successfully! Evidence ID: ${response.data.evidence_id}`
+      );
+
+      setSelectedFile(null);
+
+      event.target.reset();
+
+      await loadData();
+
+    } catch (err) {
+
+      console.error("Evidence upload error:", err);
+
+      setError(
+        err.response?.data?.detail ||
+        "Evidence upload failed. Please try again."
+      );
+
+    } finally {
+      setUploading(false);
+    }
+  }
+
+
+  // ---------------------------------------
+  // DOWNLOAD EVIDENCE
+  // ---------------------------------------
+
+  async function handleDownload(item) {
+
+    setError("");
+    setSuccess("");
+
+    setDownloadingId(item.evidence_id);
+
+    try {
+
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(item.evidence_id)}/download`,
+        {
+          responseType: "blob"
+        }
+      );
+
+      const blobUrl = URL.createObjectURL(response.data);
+
+      const link = document.createElement("a");
+
+      link.href = blobUrl;
+      link.download = item.original_filename;
+
+      document.body.appendChild(link);
+      link.click();
+
+      link.remove();
+
+      URL.revokeObjectURL(blobUrl);
+
+      setSuccess(
+        `Evidence downloaded and integrity verification passed: ${item.original_filename}`
+      );
+
+    } catch (err) {
+
+      console.error("Evidence download error:", err);
+
+      if (err.response?.status === 409) {
+        setError("Integrity verification failed. The file may have been modified.");
+      } else {
+        setError("Unable to download evidence. Please try again.");
+      }
+
+    } finally {
+      setDownloadingId("");
+    }
+  }
+
+
+  // ---------------------------------------
+  // EVIDENCE VERSION HISTORY
+  // ---------------------------------------
+
+  async function loadVersionHistory(item) {
+    setVersionEvidence(item);
+    setVersions([]);
+    setVersionError("");
+    setVersionSuccess("");
+    setVersionFile(null);
+    setChangeDescription("");
+    setVersionsLoading(true);
+
+    try {
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(item.evidence_id)}/versions`
+      );
+      setVersions(Array.isArray(response.data?.versions) ? response.data.versions : []);
+    } catch (err) {
+      console.error("Version history loading error:", err);
+      setVersionError(
+        err.response?.data?.detail || "Unable to load version history."
+      );
+    } finally {
+      setVersionsLoading(false);
+    }
+  }
+
+  async function handleVersionUpload(event) {
+    event.preventDefault();
+    if (!versionEvidence || !versionFile) {
+      setVersionError("Please select a file for the new version.");
+      return;
+    }
+
+    if (versionFile.size === 0 || versionFile.size > MAX_FILE_SIZE) {
+      setVersionError("Choose a non-empty file no larger than 50 MB.");
+      return;
+    }
+
+    if (!ALLOWED_EXTENSIONS.includes(getFileExtension(versionFile.name))) {
+      setVersionError("This file type is not supported.");
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", versionFile);
+    formData.append("change_description", changeDescription);
+    setVersionUploading(true);
+    setVersionError("");
+    setVersionSuccess("");
+
+    try {
+      const response = await api.post(
+        `/evidence/${encodeURIComponent(versionEvidence.evidence_id)}/versions`,
+        formData,
+        { headers: { "Content-Type": "multipart/form-data" } }
+      );
+      setVersionSuccess(
+        `Version ${response.data.version_number} uploaded successfully.`
+      );
+      setVersionFile(null);
+      setChangeDescription("");
+      await loadVersionHistory(versionEvidence);
+      setVersionSuccess(
+        `Version ${response.data.version_number} uploaded successfully.`
+      );
+    } catch (err) {
+      console.error("Version upload error:", err);
+      setVersionError(err.response?.data?.detail || "Unable to upload the new version.");
+    } finally {
+      setVersionUploading(false);
+    }
+  }
+
+  async function handleVerifyVersion(version) {
+    if (!versionEvidence) return;
+    setVersionBusyId(`verify-${version.version_id}`);
+    setVersionError("");
+    setVersionSuccess("");
+
+    try {
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(versionEvidence.evidence_id)}/versions/${encodeURIComponent(version.version_id)}/verify`
+      );
+      setVersionSuccess(
+        `Version ${response.data.version_number}: SHA-256 integrity VERIFIED.`
+      );
+    } catch (err) {
+      console.error("Version verification error:", err);
+      setVersionError(err.response?.data?.detail || "Version integrity verification failed.");
+    } finally {
+      setVersionBusyId("");
+    }
+  }
+
+  async function handleVersionDownload(version) {
+    if (!versionEvidence) return;
+    setVersionBusyId(`download-${version.version_id}`);
+    setVersionError("");
+    setVersionSuccess("");
+
+    try {
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(versionEvidence.evidence_id)}/versions/${encodeURIComponent(version.version_id)}/download`,
+        { responseType: "blob" }
+      );
+      const blobUrl = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = version.original_filename || `evidence-version-${version.version_number}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+      setVersionSuccess(`Version ${version.version_number} downloaded after integrity verification.`);
+    } catch (err) {
+      console.error("Version download error:", err);
+      setVersionError(
+        err.response?.status === 409
+          ? "Integrity verification failed. This version was not downloaded."
+          : err.response?.data?.detail || "Unable to download this version."
+      );
+    } finally {
+      setVersionBusyId("");
+    }
+  }
+
+  // ---------------------------------------
+  // SEARCH FILTER
+  // ---------------------------------------
+
+  const filteredEvidence = evidence.filter((item) => {
+
+    const search = searchTerm.toLowerCase();
+
+    return (
+      (item.original_filename || "").toLowerCase().includes(search) ||
+      (item.case_id || "").toLowerCase().includes(search) ||
+      (item.evidence_id || "").toLowerCase().includes(search)
+    );
+  });
+
+
+  const pendingCount = evidence.filter(
+    (item) => item.status === "Pending"
+  ).length;
+
+
+  // ---------------------------------------
+  // PAGE UI
+  // ---------------------------------------
+
+  return (
+
+    <div className="space-y-7">
+
+      {/* PAGE HEADER */}
+
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+
+        <div>
+
+          <div className="flex items-center gap-2 mb-2">
+
+            <ShieldCheck size={17} className="text-[#087e83]" />
+
+            <span className="text-xs font-semibold uppercase tracking-widest text-[#087e83]">
+              Secure Evidence Repository
+            </span>
+
+          </div>
+
+          <h2 className="text-2xl font-bold text-[#14243a]">
+            Evidence Management
+          </h2>
+
+          <p className="text-[#64748b] mt-1">
+            Upload, organize and securely retrieve investigation evidence.
+          </p>
+
+        </div>
+
+        <button
+          onClick={loadData}
+          disabled={loading}
+          className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-[#dcd8cd] bg-white text-[#14243a] hover:bg-[#f7f6f2] text-sm font-semibold transition disabled:opacity-50"
+        >
+
+          <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
+
+          Refresh Records
+
+        </button>
+
+      </div>
+
+
+      {/* ALERT MESSAGES */}
+
+      {error && (
+
+        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#f3e7e9] border border-[#e7cdd2] text-[#773b45]">
+
+          <AlertCircle size={19} className="shrink-0 mt-0.5" />
+
+          <p className="text-sm font-medium">{error}</p>
+
+        </div>
+
+      )}
+
+
+      {success && (
+
+        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#e1f2ef] border border-[#b9ded8] text-[#087e83]">
+
+          <CheckCircle2 size={19} className="shrink-0 mt-0.5" />
+
+          <p className="text-sm font-medium break-all">{success}</p>
+
+        </div>
+
+      )}
+
+
+      {/* SUMMARY CARDS */}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+
+        <SummaryCard
+          title="Total Evidence"
+          value={evidence.length}
+          icon={FileText}
+          color="navy"
+        />
+
+        <SummaryCard
+          title="Pending Evidence"
+          value={pendingCount}
+          icon={Clock3}
+          color="gold"
+        />
+
+        <SummaryCard
+          title="Accessible Cases"
+          value={cases.length}
+          icon={FolderOpen}
+          color="teal"
+        />
+
+      </div>
+
+
+      {/* UPLOAD SECTION */}
+
+      <div className="bg-white border border-[#e5e1d8] rounded-2xl p-6 shadow-sm">
+
+        <div className="flex items-center gap-3 mb-6">
+
+          <div className="p-3 bg-[#e1f2ef] rounded-xl">
+
+            <UploadCloud size={22} className="text-[#087e83]" />
+
+          </div>
+
+          <div>
+
+            <h3 className="text-lg font-bold text-[#14243a]">
+              Upload New Evidence
+            </h3>
+
+            <p className="text-sm text-[#84909f] mt-1">
+              Attach a digital file to an investigation case.
+            </p>
+
+          </div>
+
+        </div>
+
+
+        <form onSubmit={handleUpload} className="space-y-5">
+
+          {/* CASE SELECTION */}
+
+          <div>
+
+            <label className="block text-sm font-semibold text-[#475569] mb-2">
+              Select Investigation Case
+            </label>
+
+            <select
+              value={selectedCase}
+              onChange={(event) => setSelectedCase(event.target.value)}
+              className="w-full border border-[#dedbd3] bg-[#faf9f6] rounded-xl px-4 py-3 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+              required
+            >
+
+              <option value="">Choose a case</option>
+
+              {cases.map((item) => (
+
+                <option key={item.case_id} value={item.case_id}>
+                  {item.case_id} — {item.case_title}
+                </option>
+
+              ))}
+
+            </select>
+
+            {cases.length === 0 && !loading && (
+
+              <p className="text-xs text-[#a77920] mt-2">
+                No accessible cases found. Create a case or check your case permissions.
+              </p>
+
+            )}
+
+          </div>
+
+
+          {/* FILE SELECTION */}
+
+          <div>
+
+            <label className="block text-sm font-semibold text-[#475569] mb-2">
+              Select Evidence File
+            </label>
+
+            <label className="flex flex-col items-center justify-center gap-3 min-h-40 border-2 border-dashed border-[#d5d2c9] hover:border-[#087e83] bg-[#faf9f6] rounded-2xl p-6 cursor-pointer transition">
+
+              <div className="p-3 bg-[#e1f2ef] rounded-full">
+
+                <UploadCloud size={27} className="text-[#087e83]" />
+
+              </div>
+
+              <div className="text-center">
+
+                <p className="text-sm font-semibold text-[#14243a]">
+                  Click to select an evidence file
+                </p>
+
+                <p className="text-xs text-[#84909f] mt-2">
+                  PDF, images, videos, documents, CSV or ZIP
+                </p>
+
+                <p className="text-xs text-[#84909f] mt-1">
+                  Maximum file size: 50 MB
+                </p>
+
+              </div>
+
+              <input
+                type="file"
+                className="hidden"
+                accept={ALLOWED_EXTENSIONS.join(",")}
+                onChange={(event) => {
+                  setSelectedFile(event.target.files?.[0] || null);
+                  setError("");
+                  setSuccess("");
+                }}
+              />
+
+            </label>
+
+
+            {selectedFile && (
+
+              <div className="flex items-center justify-between gap-3 mt-3 p-3 bg-[#f1f4f5] rounded-xl">
+
+                <div className="flex items-center gap-3 min-w-0">
+
+                  <FileText size={20} className="text-[#087e83] shrink-0" />
+
+                  <div className="min-w-0">
+
+                    <p className="text-sm font-semibold text-[#14243a] truncate">
+                      {selectedFile.name}
+                    </p>
+
+                    <p className="text-xs text-[#84909f]">
+                      {formatFileSize(selectedFile.size)}
+                    </p>
+
+                  </div>
+
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedFile(null)}
+                  className="text-sm font-semibold text-[#773b45] hover:underline"
+                >
+                  Remove
+                </button>
+
+              </div>
+
+            )}
+
+          </div>
+
+
+          {/* SUBMIT */}
+
+          <div className="flex justify-end">
+
+            <button
+              type="submit"
+              disabled={uploading || loading || cases.length === 0}
+              className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] disabled:opacity-50 disabled:cursor-not-allowed text-white px-6 py-3 rounded-xl text-sm font-semibold shadow-md shadow-teal-900/10 transition"
+            >
+
+              <UploadCloud size={18} />
+
+              {uploading ? "Uploading Evidence..." : "Upload Evidence"}
+
+            </button>
+
+          </div>
+
+        </form>
+
+
+        <div className="mt-6 p-4 rounded-xl bg-[#f8f3e7] border border-[#eadbb6]">
+
+          <div className="flex items-center gap-2 text-[#8b6824]">
+
+            <ShieldCheck size={18} />
+
+            <span className="text-sm font-semibold">
+              Evidence Integrity Protection
+            </span>
+
+          </div>
+
+          <p className="text-xs text-[#786b50] mt-2 leading-relaxed">
+            The backend calculates a SHA-256 hash during upload and checks the stored file against that hash before download.
+          </p>
+
+        </div>
+
+      </div>
+
+
+      {/* EVIDENCE RECORDS */}
+
+      <div className="bg-white border border-[#e5e1d8] rounded-2xl p-6 shadow-sm">
+
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+
+          <div>
+
+            <h3 className="text-lg font-bold text-[#14243a]">
+              Evidence Records
+            </h3>
+
+            <p className="text-sm text-[#84909f] mt-1">
+              Evidence files associated with your accessible cases.
+            </p>
+
+          </div>
+
+
+          <div className="relative w-full md:w-72">
+
+            <Search
+              size={17}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-[#84909f]"
+            />
+
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              placeholder="Search evidence..."
+              className="w-full border border-[#e5e1d8] bg-[#faf9f6] rounded-xl py-2.5 pl-9 pr-3 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+            />
+
+          </div>
+
+        </div>
+
+
+        {loading ? (
+
+          <div className="text-center py-12 text-[#64748b]">
+
+            <RefreshCw size={25} className="animate-spin mx-auto mb-3 text-[#087e83]" />
+
+            <p className="text-sm">Loading evidence records...</p>
+
+          </div>
+
+        ) : filteredEvidence.length === 0 ? (
+
+          <div className="text-center py-12">
+
+            <FileWarning size={36} className="mx-auto text-[#b3ad9f] mb-3" />
+
+            <h4 className="text-[#14243a] font-semibold">
+              No evidence records found
+            </h4>
+
+            <p className="text-[#84909f] text-sm mt-2">
+              Upload your first evidence file or try another search.
+            </p>
+
+          </div>
+
+        ) : (
+
+          <div className="overflow-x-auto">
+
+            <table className="w-full min-w-[850px] text-left">
+
+              <thead>
+
+                <tr className="border-b border-[#e5e1d8] text-xs uppercase tracking-wide text-[#84909f]">
+
+                  <th className="py-4 px-3 font-semibold">Evidence</th>
+
+                  <th className="py-4 px-3 font-semibold">Case ID</th>
+
+                  <th className="py-4 px-3 font-semibold">File Size</th>
+
+                  <th className="py-4 px-3 font-semibold">Uploaded At</th>
+
+                  <th className="py-4 px-3 font-semibold">Status</th>
+
+                  <th className="py-4 px-3 font-semibold text-right">Action</th>
+
+                </tr>
+
+              </thead>
+
+
+              <tbody>
+
+                {filteredEvidence.map((item) => (
+
+                  <tr
+                    key={item.evidence_id}
+                    className="border-b border-[#eeeae2] last:border-0 hover:bg-[#faf9f6] transition"
+                  >
+
+                    <td className="py-4 px-3">
+
+                      <div className="flex items-center gap-3">
+
+                        <div className="p-2.5 bg-[#e1f2ef] rounded-lg shrink-0">
+
+                          <FileText size={19} className="text-[#087e83]" />
+
+                        </div>
+
+                        <div className="min-w-0">
+
+                          <p className="text-sm font-semibold text-[#14243a] truncate max-w-52">
+                            {item.original_filename}
+                          </p>
+
+                          <p className="text-xs text-[#84909f] mt-1">
+                            {item.evidence_id}
+                          </p>
+
+                        </div>
+
+                      </div>
+
+                    </td>
+
+
+                    <td className="py-4 px-3 text-sm text-[#475569]">
+                      {item.case_id}
+                    </td>
+
+
+                    <td className="py-4 px-3 text-sm text-[#475569]">
+
+                      <span className="flex items-center gap-1.5">
+                        <HardDrive size={14} />
+                        {formatFileSize(item.file_size)}
+                      </span>
+
+                    </td>
+
+
+                    <td className="py-4 px-3 text-xs text-[#64748b]">
+                      {formatDate(item.uploaded_at)}
+                    </td>
+
+
+                    <td className="py-4 px-3">
+
+                      <span className="inline-flex items-center gap-1.5 bg-[#f8f0dc] text-[#8b6824] px-3 py-1.5 rounded-full text-xs font-semibold">
+                        <Clock3 size={13} />
+                        {item.status}
+                      </span>
+
+                    </td>
+
+
+                    <td className="py-4 px-3 text-right">
+
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          onClick={() => loadVersionHistory(item)}
+                          className="inline-flex items-center gap-2 bg-[#f1f4f5] hover:bg-[#e4eaec] text-[#14243a] px-3 py-2 rounded-lg text-xs font-semibold transition"
+                        >
+                          <History size={15} />
+                          Versions
+                        </button>
+
+                        <button
+                          onClick={() => handleDownload(item)}
+                          disabled={downloadingId === item.evidence_id}
+                          className="inline-flex items-center gap-2 bg-[#e1f2ef] hover:bg-[#cce9e4] text-[#087e83] px-3 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          {downloadingId === item.evidence_id ? (
+                            <RefreshCw size={15} className="animate-spin" />
+                          ) : (
+                            <Download size={15} />
+                          )}
+                          {downloadingId === item.evidence_id ? "Checking..." : "Download"}
+                        </button>
+                      </div>
+
+                    </td>
+
+                  </tr>
+
+                ))}
+
+              </tbody>
+
+            </table>
+
+          </div>
+
+        )}
+
+      </div>
+
+      {/* EVIDENCE VERSION HISTORY MODAL */}
+      {versionEvidence && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#101b2b]/60 p-4">
+          <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl bg-[#faf9f6] shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-[#e5e1d8] bg-white p-5 sm:p-6">
+              <div className="min-w-0">
+                <div className="mb-2 flex items-center gap-2 text-[#087e83]">
+                  <History size={18} />
+                  <span className="text-xs font-bold uppercase tracking-widest">Evidence version history</span>
+                </div>
+                <h3 className="break-all text-lg font-bold text-[#14243a] sm:text-xl">
+                  {versionEvidence.original_filename}
+                </h3>
+                <p className="mt-1 text-xs text-[#84909f]">{versionEvidence.evidence_id}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVersionEvidence(null)}
+                className="rounded-lg p-2 text-[#64748b] transition hover:bg-[#f1f4f5] hover:text-[#14243a]"
+                aria-label="Close version history"
+              >
+                <X size={21} />
+              </button>
+            </div>
+
+            <div className="space-y-5 p-5 sm:p-6">
+              {versionError && (
+                <div className="flex items-start gap-2 rounded-xl border border-[#e7cdd2] bg-[#f3e7e9] p-3 text-sm text-[#773b45]">
+                  <AlertCircle size={17} className="mt-0.5 shrink-0" />
+                  <span>{versionError}</span>
+                </div>
+              )}
+              {versionSuccess && (
+                <div className="flex items-start gap-2 rounded-xl border border-[#b9ded8] bg-[#e1f2ef] p-3 text-sm text-[#087e83]">
+                  <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
+                  <span>{versionSuccess}</span>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-[#e5e1d8] bg-white p-4">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-[#14243a]">Version timeline</h4>
+                    <p className="mt-1 text-xs text-[#84909f]">{versions.length} preserved version{versions.length === 1 ? "" : "s"}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadVersionHistory(versionEvidence)}
+                    disabled={versionsLoading}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#dedbd3] px-3 py-2 text-xs font-semibold text-[#475569] hover:bg-[#faf9f6] disabled:opacity-50"
+                  >
+                    <RefreshCw size={14} className={versionsLoading ? "animate-spin" : ""} />
+                    Refresh
+                  </button>
+                </div>
+
+                {versionsLoading ? (
+                  <div className="py-8 text-center text-sm text-[#64748b]">
+                    <RefreshCw size={22} className="mx-auto mb-2 animate-spin text-[#087e83]" />
+                    Loading version history...
+                  </div>
+                ) : versions.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-[#84909f]">No version records were returned.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {versions.map((version) => (
+                      <div key={version.version_id} className="rounded-xl border border-[#e5e1d8] bg-[#faf9f6] p-4">
+                        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                          <div className="flex min-w-0 gap-3">
+                            <div className="rounded-lg bg-[#e1f2ef] p-2.5 text-[#087e83]">
+                              <FileText size={20} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-full bg-[#e9eef5] px-2.5 py-1 text-xs font-bold text-[#14243a]">Version {version.version_number}</span>
+                                {version.version_number === versions[0]?.version_number && (
+                                  <span className="rounded-full bg-[#e1f2ef] px-2.5 py-1 text-xs font-semibold text-[#087e83]">Latest</span>
+                                )}
+                              </div>
+                              <p className="mt-2 break-all text-sm font-semibold text-[#14243a]">{version.original_filename}</p>
+                              <p className="mt-1 text-xs text-[#64748b]">Uploaded by {version.uploaded_by || "—"}</p>
+                              <p className="mt-1 text-xs text-[#84909f]">{formatDate(version.uploaded_at)} · {formatFileSize(version.file_size)}</p>
+                              {version.change_description && (
+                                <p className="mt-2 whitespace-pre-wrap break-words text-sm text-[#475569]">{version.change_description}</p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyVersion(version)}
+                              disabled={Boolean(versionBusyId)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#b9ded8] bg-white px-3 py-2 text-xs font-semibold text-[#087e83] hover:bg-[#e1f2ef] disabled:opacity-50"
+                            >
+                              {versionBusyId === `verify-${version.version_id}` ? <RefreshCw size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleVersionDownload(version)}
+                              disabled={Boolean(versionBusyId)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#14243a] px-3 py-2 text-xs font-semibold text-white hover:bg-[#203a5b] disabled:opacity-50"
+                            >
+                              {versionBusyId === `download-${version.version_id}` ? <RefreshCw size={14} className="animate-spin" /> : <Download size={14} />}
+                              Download
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mt-3 rounded-lg bg-white p-3">
+                          <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#84909f]">SHA-256 checksum</p>
+                          <p className="break-all font-mono text-[11px] leading-relaxed text-[#475569]">{version.sha256_hash || "Not available"}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleVersionUpload} className="rounded-xl border border-[#d5e7e3] bg-white p-4 sm:p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <div className="rounded-lg bg-[#e1f2ef] p-2.5 text-[#087e83]"><Upload size={19} /></div>
+                  <div>
+                    <h4 className="font-bold text-[#14243a]">Upload a new version</h4>
+                    <p className="mt-1 text-xs text-[#84909f]">The existing versions remain preserved.</p>
+                  </div>
+                </div>
+                <label className="mb-2 block text-xs font-semibold text-[#475569]">New version file</label>
+                <input
+                  type="file"
+                  accept={ALLOWED_EXTENSIONS.join(",")}
+                  onChange={(event) => setVersionFile(event.target.files?.[0] || null)}
+                  className="block w-full rounded-lg border border-[#dedbd3] bg-[#faf9f6] p-2.5 text-sm text-[#475569] file:mr-3 file:rounded-md file:border-0 file:bg-[#e1f2ef] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#087e83]"
+                />
+                {versionFile && <p className="mt-2 text-xs text-[#64748b]">{versionFile.name} · {formatFileSize(versionFile.size)}</p>}
+                <label className="mb-2 mt-4 block text-xs font-semibold text-[#475569]">Change description (optional)</label>
+                <textarea
+                  value={changeDescription}
+                  onChange={(event) => setChangeDescription(event.target.value)}
+                  maxLength={5000}
+                  rows={3}
+                  placeholder="Describe what changed in this version..."
+                  className="w-full resize-y rounded-lg border border-[#dedbd3] bg-[#faf9f6] px-3 py-2.5 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+                />
+                <div className="mt-4 flex flex-col-reverse justify-between gap-3 sm:flex-row sm:items-center">
+                  <p className="text-xs text-[#84909f]">Maximum file size: 50 MB</p>
+                  <button
+                    type="submit"
+                    disabled={versionUploading || !versionFile}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#087e83] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#06696d] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {versionUploading ? <RefreshCw size={16} className="animate-spin" /> : <UploadCloud size={16} />}
+                    {versionUploading ? "Uploading version..." : "Upload new version"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex items-start gap-2 rounded-xl border border-[#eadbb6] bg-[#f8f3e7] p-3 text-xs leading-relaxed text-[#786b50]">
+                <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+                Each version is stored separately. Downloads are served only after the backend verifies the stored content against its SHA-256 checksum.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+
+  );
+}
+
+
+// ---------------------------------------
+// SUMMARY CARD
+// ---------------------------------------
+
+function SummaryCard({ title, value, icon: Icon, color }) {
+
+  const styles = {
+    navy: "bg-[#e9eef5] text-[#14243a]",
+    teal: "bg-[#e1f2ef] text-[#087e83]",
+    gold: "bg-[#f8f0dc] text-[#a77920]"
+  };
+
+  return (
+
+    <div className="bg-white border border-[#e5e1d8] rounded-2xl p-5 shadow-sm">
+
+      <div className="flex items-center justify-between">
+
+        <div>
+
+          <p className="text-sm text-[#64748b] font-medium">
+            {title}
+          </p>
+
+          <h3 className="text-3xl font-bold text-[#14243a] mt-3">
+            {value}
+          </h3>
+
+        </div>
+
+        <div className={`p-3 rounded-xl ${styles[color]}`}>
+
+          <Icon size={22} />
+
+        </div>
+
+      </div>
+
+    </div>
+
+  );
+}
+
+
+export default EvidenceManagement;

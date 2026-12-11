@@ -1,0 +1,791 @@
+
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+
+from database import get_db
+from db_models import User, AuditLog
+from rbac_models import (
+    Role,
+    Department,
+    UserRole,
+    UserDepartment,
+    RegistrationRequest,
+)
+from auth import hash_password
+from dependencies import get_current_user
+
+from email_verification_service import (
+    issue_email_verification_code,
+    verify_email_verification_code,
+    EmailVerificationError,
+)
+
+
+router = APIRouter(tags=["User Registration"])
+
+
+PUBLIC_FORBIDDEN_ROLES = {
+    "super_administrator",
+    "system_administrator",
+}
+
+
+LEGACY_ROLE_MAP = {
+    "investigation_officer": "investigator",
+    "evidence_collection_officer": "authorized_officer",
+    "external_auditor": "auditor",
+    "read_only_viewer": "viewer",
+}
+
+
+# ==========================================================
+# REQUEST SCHEMAS
+# ==========================================================
+
+class RegistrationSubmission(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    requested_role_slug: str = Field(min_length=2, max_length=80)
+    requested_department_id: str = Field(min_length=1, max_length=36)
+
+
+class RegistrationRejection(BaseModel):
+    comments: str = Field(min_length=3, max_length=1000)
+
+
+class EmailVerificationSubmission(BaseModel):
+    email: EmailStr
+    code: str = Field(
+        min_length=6,
+        max_length=6,
+        pattern=r"^\d{6}$",
+    )
+
+
+class EmailVerificationResend(BaseModel):
+    email: EmailStr
+
+
+# ==========================================================
+# COMMON HELPERS
+# ==========================================================
+
+def require_super_administrator(current_user: dict):
+    if "super_administrator" not in current_user.get("roles", []):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Super Administrator can manage registration requests.",
+        )
+
+
+def get_actor_email(current_user: dict) -> str:
+    return current_user["email"]
+
+
+def write_registration_audit(
+    db: Session,
+    action: str,
+    details: str,
+    actor_email: Optional[str] = None,
+    ip_address: Optional[str] = None,
+):
+    db.add(
+        AuditLog(
+            actor_email=actor_email,
+            action=action,
+            details=details,
+            ip_address=ip_address,
+        )
+    )
+
+
+def get_client_ip(request: Request):
+    return request.client.host if request.client else None
+
+
+# ==========================================================
+# PUBLIC REGISTRATION OPTIONS
+# ==========================================================
+
+@router.get("/registration/options")
+def get_registration_options(
+    db: Session = Depends(get_db),
+):
+
+    roles = (
+        db.query(Role)
+        .filter(
+            Role.is_active.is_(True),
+            ~Role.slug.in_(PUBLIC_FORBIDDEN_ROLES),
+        )
+        .order_by(Role.name)
+        .all()
+    )
+
+    departments = (
+        db.query(Department)
+        .filter(Department.is_active.is_(True))
+        .order_by(Department.name)
+        .all()
+    )
+
+    return {
+        "roles": [
+            {
+                "slug": role.slug,
+                "name": role.name,
+                "description": role.description,
+            }
+            for role in roles
+        ],
+        "departments": [
+            {
+                "department_id": department.department_id,
+                "name": department.name,
+                "code": department.code,
+            }
+            for department in departments
+        ],
+    }
+
+
+# ==========================================================
+# PUBLIC REGISTRATION SUBMISSION
+# ==========================================================
+
+@router.post("/registration/submit", status_code=201)
+def submit_registration(
+    payload: RegistrationSubmission,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+
+    email = str(payload.email).strip().lower()
+    full_name = payload.full_name.strip()
+
+    if len(full_name) < 2:
+        raise HTTPException(
+            status_code=422,
+            detail="Full name must contain at least two characters.",
+        )
+
+    role = (
+        db.query(Role)
+        .filter(
+            Role.slug == payload.requested_role_slug,
+            Role.is_active.is_(True),
+        )
+        .first()
+    )
+
+    if not role or role.slug in PUBLIC_FORBIDDEN_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail="The selected role is not available for public registration.",
+        )
+
+    department = (
+        db.query(Department)
+        .filter(
+            Department.department_id == payload.requested_department_id,
+            Department.is_active.is_(True),
+        )
+        .first()
+    )
+
+    if not department:
+        raise HTTPException(
+            status_code=400,
+            detail="The selected department is not available.",
+        )
+
+    existing_user = (
+        db.query(User)
+        .filter(User.email == email)
+        .first()
+    )
+
+    if existing_user:
+
+        if existing_user.is_active:
+            raise HTTPException(
+                status_code=409,
+                detail="This email is already registered.",
+            )
+
+        pending_request = (
+            db.query(RegistrationRequest)
+            .filter(
+                RegistrationRequest.user_email == email,
+                RegistrationRequest.status == "pending",
+            )
+            .first()
+        )
+
+        if pending_request:
+            raise HTTPException(
+                status_code=409,
+                detail="A registration request for this email is already pending.",
+            )
+
+        # Preserve the inactive user and previous registration history.
+        existing_user.full_name = full_name
+        existing_user.password = hash_password(payload.password)
+        existing_user.role = "pending"
+        existing_user.is_active = False
+
+        new_user = existing_user
+
+    else:
+
+        new_user = User(
+            full_name=full_name,
+            email=email,
+            password=hash_password(payload.password),
+            role="pending",
+            is_active=False,
+            created_at=datetime.now(timezone.utc),
+        )
+
+        db.add(new_user)
+
+    registration = RegistrationRequest(
+        user_email=email,
+        requested_role_id=role.role_id,
+        requested_department_id=department.department_id,
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    db.add(registration)
+
+    try:
+        # Generate the registration ID before writing the audit event.
+        db.flush()
+
+        write_registration_audit(
+            db=db,
+            action="REGISTRATION_SUBMITTED",
+            details=(
+                f"Registration request {registration.request_id} submitted. "
+                f"Requested role: {role.slug}; "
+                f"requested department: {department.code}."
+            ),
+            ip_address=get_client_ip(request),
+        )
+
+        db.commit()
+        db.refresh(registration)
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Registration could not be submitted. "
+                "Please check the email and try again."
+            ),
+        )
+
+    # Issue OTP only after the registration has been safely committed.
+    try:
+
+        otp_result = issue_email_verification_code(
+            db=db,
+            email=email,
+            purpose="registration",
+        )
+
+    except EmailVerificationError:
+
+        return {
+            "message": (
+                "Registration was saved, but the verification email "
+                "could not be sent. Please request a new verification code."
+            ),
+            "request_id": registration.request_id,
+            "email": email,
+            "status": registration.status,
+            "email_verified": False,
+            "email_delivery": "failed",
+        }
+
+    return {
+        "message": (
+            "Registration submitted successfully. "
+            "Please verify your email before approval."
+        ),
+        "request_id": registration.request_id,
+        "email": email,
+        "status": registration.status,
+        "email_verified": False,
+        "verification": otp_result,
+    }
+
+
+# ==========================================================
+# PUBLIC: RESEND EMAIL VERIFICATION CODE
+# ==========================================================
+
+@router.post("/registration/resend-code")
+def resend_registration_code(
+    payload: EmailVerificationResend,
+    db: Session = Depends(get_db),
+):
+
+    email = str(payload.email).strip().lower()
+
+    registration = (
+        db.query(RegistrationRequest)
+        .filter(
+            RegistrationRequest.user_email == email,
+            RegistrationRequest.status == "pending",
+        )
+        .order_by(RegistrationRequest.created_at.desc())
+        .first()
+    )
+
+    # Avoid revealing whether an email has a pending registration.
+    if not registration or registration.email_verified_at is not None:
+        return {
+            "message": (
+                "If an eligible pending registration exists, "
+                "a verification email will be sent."
+            )
+        }
+
+    try:
+
+        result = issue_email_verification_code(
+            db=db,
+            email=email,
+            purpose="registration",
+        )
+
+        return {
+            "message": "Verification code sent successfully.",
+            "email": email,
+            "verification": result,
+        }
+
+    except EmailVerificationError as exc:
+
+        error_message = str(exc)
+
+        if "wait before requesting" in error_message.lower():
+            raise HTTPException(
+                status_code=429,
+                detail=error_message,
+            )
+
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Unable to send the verification email. "
+                "Please try again later."
+            ),
+        )
+
+
+# ==========================================================
+# PUBLIC: VERIFY REGISTRATION EMAIL
+# ==========================================================
+
+@router.post("/registration/verify-email")
+def verify_registration_email(
+    payload: EmailVerificationSubmission,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+
+    email = str(payload.email).strip().lower()
+
+    registration = (
+        db.query(RegistrationRequest)
+        .filter(
+            RegistrationRequest.user_email == email,
+            RegistrationRequest.status == "pending",
+        )
+        .order_by(RegistrationRequest.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+
+    if not registration:
+        raise HTTPException(
+            status_code=404,
+            detail="No pending registration was found for this email.",
+        )
+
+    if registration.email_verified_at is not None:
+        return {
+            "message": "Email address has already been verified.",
+            "email": email,
+            "email_verified": True,
+        }
+
+    try:
+
+        is_valid = verify_email_verification_code(
+            db=db,
+            email=email,
+            purpose="registration",
+            submitted_code=payload.code,
+        )
+
+    except EmailVerificationError:
+
+        raise HTTPException(
+            status_code=503,
+            detail="Email verification service is temporarily unavailable.",
+        )
+
+    if not is_valid:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Invalid or expired verification code. "
+                "Please request a new code if necessary."
+            ),
+        )
+
+    now = datetime.now(timezone.utc)
+
+    registration.email_verified_at = now
+
+    write_registration_audit(
+        db=db,
+        action="REGISTRATION_EMAIL_VERIFIED",
+        details=(
+            f"Email verification completed for registration "
+            f"{registration.request_id}. Email: {email}."
+        ),
+        ip_address=get_client_ip(request),
+    )
+
+    try:
+        db.commit()
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail="Email verification could not be saved.",
+        )
+
+    return {
+        "message": "Email address verified successfully.",
+        "email": email,
+        "request_id": registration.request_id,
+        "email_verified": True,
+        "verified_at": now,
+        "status": registration.status,
+    }
+
+
+# ==========================================================
+# SUPER ADMINISTRATOR: VIEW PENDING REQUESTS
+# ==========================================================
+
+@router.get("/registration-requests/pending")
+def get_pending_registrations(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+
+    require_super_administrator(current_user)
+
+    requests = (
+        db.query(RegistrationRequest, User, Role, Department)
+        .join(User, User.email == RegistrationRequest.user_email)
+        .join(Role, Role.role_id == RegistrationRequest.requested_role_id)
+        .join(
+            Department,
+            Department.department_id
+            == RegistrationRequest.requested_department_id,
+        )
+        .filter(RegistrationRequest.status == "pending")
+        .order_by(RegistrationRequest.created_at.asc())
+        .all()
+    )
+
+    return {
+        "total": len(requests),
+        "requests": [
+            {
+                "request_id": registration.request_id,
+                "full_name": user.full_name,
+                "email": user.email,
+                "requested_role": {
+                    "slug": role.slug,
+                    "name": role.name,
+                },
+                "requested_department": {
+                    "department_id": department.department_id,
+                    "name": department.name,
+                    "code": department.code,
+                },
+                "status": registration.status,
+                "email_verified": (
+                    registration.email_verified_at is not None
+                ),
+                "email_verified_at": registration.email_verified_at,
+                "created_at": registration.created_at,
+            }
+            for registration, user, role, department in requests
+        ],
+    }
+
+
+# ==========================================================
+# SUPER ADMINISTRATOR: APPROVE REGISTRATION
+# ==========================================================
+
+@router.post("/registration-requests/{request_id}/approve")
+def approve_registration(
+    request_id: str,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+
+    require_super_administrator(current_user)
+
+    registration = (
+        db.query(RegistrationRequest)
+        .filter(
+            RegistrationRequest.request_id == request_id
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not registration:
+        raise HTTPException(
+            status_code=404,
+            detail="Registration request not found.",
+        )
+
+    if registration.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail="This registration request has already been reviewed.",
+        )
+
+    # Mandatory email verification before approval.
+    if registration.email_verified_at is None:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Email verification is required before "
+                "this registration can be approved."
+            ),
+        )
+
+    user = (
+        db.query(User)
+        .filter(User.email == registration.user_email)
+        .with_for_update()
+        .first()
+    )
+
+    role = (
+        db.query(Role)
+        .filter(
+            Role.role_id == registration.requested_role_id,
+            Role.is_active.is_(True),
+        )
+        .first()
+    )
+
+    department = (
+        db.query(Department)
+        .filter(
+            Department.department_id == registration.requested_department_id,
+            Department.is_active.is_(True),
+        )
+        .first()
+    )
+
+    if not user or not role or not department:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The user, requested role, or requested "
+                "department is unavailable."
+            ),
+        )
+
+    if role.slug in PUBLIC_FORBIDDEN_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="This role cannot be assigned through public registration.",
+        )
+
+    actor_email = get_actor_email(current_user)
+
+    existing_role = (
+        db.query(UserRole)
+        .filter(
+            UserRole.user_email == user.email,
+            UserRole.role_id == role.role_id,
+        )
+        .first()
+    )
+
+    if not existing_role:
+        db.add(
+            UserRole(
+                user_email=user.email,
+                role_id=role.role_id,
+                assigned_by_email=actor_email,
+                assigned_at=datetime.now(timezone.utc),
+            )
+        )
+
+    existing_department = (
+        db.query(UserDepartment)
+        .filter(
+            UserDepartment.user_email == user.email,
+            UserDepartment.department_id == department.department_id,
+        )
+        .first()
+    )
+
+    if not existing_department:
+        db.add(
+            UserDepartment(
+                user_email=user.email,
+                department_id=department.department_id,
+                is_primary=True,
+                assigned_at=datetime.now(timezone.utc),
+            )
+        )
+
+    # Maintain legacy role compatibility.
+    user.role = LEGACY_ROLE_MAP.get(role.slug, role.slug)
+    user.is_active = True
+
+    registration.status = "approved"
+    registration.reviewed_by_email = actor_email
+    registration.review_comments = "Approved by Super Administrator."
+    registration.reviewed_at = datetime.now(timezone.utc)
+
+    write_registration_audit(
+        db=db,
+        action="REGISTRATION_APPROVED",
+        actor_email=actor_email,
+        ip_address=get_client_ip(request),
+        details=(
+            f"Registration request {registration.request_id} approved. "
+            f"User: {user.email}; role: {role.slug}; "
+            f"department: {department.code}."
+        ),
+    )
+
+    try:
+        db.commit()
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Registration approval failed because "
+                "of a database conflict."
+            ),
+        )
+
+    return {
+        "message": "Registration approved successfully.",
+        "email": user.email,
+        "role": role.slug,
+        "department": department.name,
+        "status": registration.status,
+    }
+
+
+# ==========================================================
+# SUPER ADMINISTRATOR: REJECT REGISTRATION
+# ==========================================================
+
+@router.post("/registration-requests/{request_id}/reject")
+def reject_registration(
+    request_id: str,
+    payload: RegistrationRejection,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+
+    require_super_administrator(current_user)
+
+    registration = (
+        db.query(RegistrationRequest)
+        .filter(
+            RegistrationRequest.request_id == request_id
+        )
+        .with_for_update()
+        .first()
+    )
+
+    if not registration:
+        raise HTTPException(
+            status_code=404,
+            detail="Registration request not found.",
+        )
+
+    if registration.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail="This registration request has already been reviewed.",
+        )
+
+    actor_email = get_actor_email(current_user)
+
+    registration.status = "rejected"
+    registration.reviewed_by_email = actor_email
+    registration.review_comments = payload.comments.strip()
+    registration.reviewed_at = datetime.now(timezone.utc)
+
+    write_registration_audit(
+        db=db,
+        action="REGISTRATION_REJECTED",
+        actor_email=actor_email,
+        ip_address=get_client_ip(request),
+        details=(
+            f"Registration request {registration.request_id} rejected. "
+            f"User: {registration.user_email}. "
+            f"Reason: {payload.comments.strip()}."
+        ),
+    )
+
+    try:
+        db.commit()
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Registration rejection failed because "
+                "of a database conflict."
+            ),
+        )
+
+    return {
+        "message": "Registration rejected.",
+        "email": registration.user_email,
+        "status": registration.status,
+        "comments": registration.review_comments,
+    }
