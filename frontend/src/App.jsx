@@ -334,6 +334,29 @@ function App() {
   const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [showRegistration, setShowRegistration] = useState(false);
 
+  // SESSION EXPIRED OR TOKEN INVALIDATED BY THE API
+
+  useEffect(() => {
+    function handleSessionExpired() {
+      setUser(null);
+      setIsLoggedIn(false);
+      setShowRegistration(false);
+      setActivePage("Dashboard");
+    }
+
+    window.addEventListener(
+      "sdems:session-expired",
+      handleSessionExpired
+    );
+
+    return () => {
+      window.removeEventListener(
+        "sdems:session-expired",
+        handleSessionExpired
+      );
+    };
+  }, []);
+
   // RESTORE EXISTING SESSION
 
   useEffect(() => {
