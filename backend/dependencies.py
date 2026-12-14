@@ -79,6 +79,16 @@ def get_current_user(
             detail="User not found or inactive"
         )
 
+    token_version = token_data.get("token_version", 0)
+    if (
+        type(token_version) is not int
+        or token_version != user.token_version
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Session has been revoked. Please sign in again."
+        )
+
     role_slugs = get_user_role_slugs(
         db,
         user.email

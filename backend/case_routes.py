@@ -14,9 +14,11 @@ Access is controlled through RBAC permissions and case scope.
 import json
 
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -30,12 +32,23 @@ from rbac_service import (
     user_has_role_permission,
     user_can_access_case
 )
+from case_lifecycle_service import CASE_STATUS_TRANSITIONS
 
 
 router = APIRouter(
     prefix="/cases",
     tags=["Case Management"]
 )
+
+
+class CaseStatusUpdate(BaseModel):
+    status: Literal[
+        "Open",
+        "Active",
+        "Under Investigation",
+        "Closed",
+        "Archived",
+    ]
 
 
 # ==========================================================
@@ -392,3 +405,88 @@ def get_case(
         )
 
     return serialize_case(db, case)
+
+
+@router.patch("/{case_id}/status")
+def update_case_status(
+    case_id: str,
+    payload: CaseStatusUpdate,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user_email = current_user["email"]
+    check_role_permission(db, user_email, "cases.update")
+
+    case = (
+        db.query(Case)
+        .filter(Case.case_id == case_id)
+        .with_for_update()
+        .first()
+    )
+    if not case:
+        raise HTTPException(
+            status_code=404,
+            detail="Investigation case not found",
+        )
+
+    if not user_can_access_case(
+        db,
+        user_email,
+        "cases.update",
+        case,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have access to update this investigation case",
+        )
+
+    if payload.status not in CASE_STATUS_TRANSITIONS.get(case.status, set()):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Transition from {case.status} to {payload.status} is not allowed.",
+        )
+
+    if payload.status in {"Closed", "Archived"}:
+        check_role_permission(db, user_email, "cases.close")
+        if not user_can_access_case(
+            db,
+            user_email,
+            "cases.close",
+            case,
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have authority to close or archive this case.",
+            )
+
+    previous_status = case.status
+    case.status = payload.status
+    db.add(
+        AuditLog(
+            case_id=case.case_id,
+            actor_email=user_email,
+            action="CASE_STATUS_CHANGED",
+            details=json.dumps({
+                "previous_status": previous_status,
+                "new_status": payload.status,
+            }),
+            ip_address=request.client.host if request.client else None,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+
+    try:
+        db.commit()
+        db.refresh(case)
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update investigation case status.",
+        )
+
+    return {
+        "message": "Investigation case status updated successfully.",
+        "case": serialize_case(db, case),
+    }

@@ -15,6 +15,8 @@ denials and authorized 200s across roles for the P1 gates:
 - case creation requires cases.create + a primary department
 """
 
+import re
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -26,6 +28,7 @@ from db_models import AuditLog, Case, CaseAssignment, User
 from main import app
 from rbac_models import (
     Department,
+    EmailVerificationCode,
     RegistrationRequest,
     Role,
     UserDepartment,
@@ -99,6 +102,9 @@ class UserFactory:
                     Case.case_id.in_(self.case_ids)
                 ).delete(synchronize_session=False)
             if self.emails:
+                db.query(EmailVerificationCode).filter(
+                    EmailVerificationCode.email.in_(self.emails)
+                ).delete(synchronize_session=False)
                 db.query(AuditLog).filter(
                     AuditLog.actor_email.in_(self.emails)
                 ).delete(synchronize_session=False)
@@ -287,6 +293,245 @@ def test_access_requests_mine_permission(factory):
     assert allowed.json() == []
 
 
+def test_system_status_requires_settings_view(factory):
+    department_head = factory.make("department_head", with_inv_department=True)
+    denied = client.get(
+        "/settings/system-status",
+        headers=factory.headers(department_head),
+    )
+    assert denied.status_code == 403
+
+    system_admin = factory.make("system_administrator")
+    allowed = client.get(
+        "/settings/system-status",
+        headers=factory.headers(system_admin),
+    )
+    assert allowed.status_code == 200
+    data = allowed.json()
+    assert data["encryption_enabled"] is True
+    assert data["storage"]["backend"] == "local"
+    assert data["retention_enforcement_active"] is True
+    assert data["counts"]["roles"] > 0
+    assert "secret" not in str(data).lower()
+
+
+def test_profile_includes_role_details_departments_and_permissions(factory):
+    user = factory.make("investigation_officer", with_inv_department=True)
+    response = client.get("/profile", headers=factory.headers(user))
+    assert response.status_code == 200
+    profile = response.json()["user"]
+    assert profile["role_details"][0]["slug"] == "investigation_officer"
+    assert profile["departments"][0]["code"] == "INV"
+    assert "settings.view" in profile["permissions"]
+
+
+def test_authenticated_user_can_change_password(factory):
+    user = factory.make("investigation_officer")
+    previous_session = factory.headers(user)
+    changed_password = "Updated-P4-Password-2026!"
+    wrong_current_password = client.post(
+        "/auth/change-password",
+        headers=factory.headers(user),
+        json={
+            "current_password": "Wrong-Password-2026!",
+            "new_password": changed_password,
+        },
+    )
+    assert wrong_current_password.status_code == 400
+    weak_password = client.post(
+        "/auth/change-password",
+        headers=factory.headers(user),
+        json={
+            "current_password": PASSWORD,
+            "new_password": "weakpasswordonly",
+        },
+    )
+    assert weak_password.status_code == 422
+
+    response = client.post(
+        "/auth/change-password",
+        headers=previous_session,
+        json={
+            "current_password": PASSWORD,
+            "new_password": changed_password,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+    assert client.get("/profile", headers=previous_session).status_code == 401
+    refreshed_session = {
+        "Authorization": f"Bearer {response.json()['access_token']}"
+    }
+    assert client.get("/profile", headers=refreshed_session).status_code == 200
+    assert client.post(
+        "/login",
+        json={"email": user, "password": PASSWORD},
+    ).status_code == 401
+    assert client.post(
+        "/login",
+        json={"email": user, "password": changed_password},
+    ).status_code == 200
+
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "PASSWORD_CHANGED",
+        ).count() == 1
+
+
+def test_forgot_password_otp_resets_password_without_email_enumeration(
+    factory,
+    monkeypatch,
+):
+    import email_verification_service
+
+    user = factory.make("investigation_officer")
+    previous_session = factory.headers(user)
+    delivered = {}
+
+    def capture_email(recipient, subject, html_content, text_content=None):
+        delivered["recipient"] = recipient
+        delivered["text"] = text_content
+        return {"provider": "test", "status": "accepted"}
+
+    monkeypatch.setattr(email_verification_service, "send_email", capture_email)
+
+    known_response = client.post(
+        "/auth/forgot-password",
+        json={"email": user},
+    )
+    unknown_response = client.post(
+        "/auth/forgot-password",
+        json={"email": "not-registered@example.com"},
+    )
+    assert known_response.status_code == 200
+    assert unknown_response.status_code == 200
+    assert known_response.json() == unknown_response.json()
+    assert delivered["recipient"] == user
+
+    code = re.search(r"\b\d{6}\b", delivered["text"]).group(0)
+    new_password = "Reset-P4-Password-2026!"
+    reset_response = client.post(
+        "/auth/reset-password",
+        json={
+            "email": user,
+            "code": code,
+            "new_password": new_password,
+        },
+    )
+    assert reset_response.status_code == 200
+    assert client.get("/profile", headers=previous_session).status_code == 401
+    assert client.post(
+        "/login",
+        json={"email": user, "password": new_password},
+    ).status_code == 200
+    assert client.post(
+        "/auth/reset-password",
+        json={
+            "email": user,
+            "code": code,
+            "new_password": "Another-P4-Password-2026!",
+        },
+    ).status_code == 400
+
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "PASSWORD_RESET",
+        ).count() == 1
+
+
+def test_login_rate_limit_returns_retry_after_and_audits_lockout(factory):
+    user = factory.make("investigation_officer")
+    failed = client.post(
+        "/auth/login",
+        json={"email": user, "password": "Incorrect-Password-2026!"},
+    )
+    assert failed.status_code == 401
+    successful = client.post(
+        "/auth/login",
+        json={"email": user, "password": PASSWORD},
+    )
+    assert successful.status_code == 200
+
+    for _ in range(5):
+        response = client.post(
+            "/auth/login",
+            json={"email": user, "password": "Incorrect-Password-2026!"},
+        )
+        assert response.status_code == 401
+
+    limited = client.post(
+        "/login",
+        json={"email": user, "password": "Incorrect-Password-2026!"},
+    )
+    assert limited.status_code == 429
+    assert int(limited.headers["retry-after"]) > 0
+    assert "try again in" in limited.json()["detail"].lower()
+
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "AUTH_RATE_LIMITED",
+        ).count() == 1
+
+
+def test_password_reset_otp_rate_limit_returns_429(factory):
+    user = factory.make("investigation_officer")
+    payload = {
+        "email": user,
+        "code": "000000",
+        "new_password": "Rate-Limited-Password-2026!",
+    }
+    for _ in range(5):
+        response = client.post("/auth/reset-password", json=payload)
+        assert response.status_code == 400
+
+    limited = client.post("/auth/reset-password", json=payload)
+    assert limited.status_code == 429
+    assert int(limited.headers["retry-after"]) > 0
+    assert "password reset attempts" in limited.json()["detail"].lower()
+
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "AUTH_RATE_LIMITED",
+        ).count() == 1
+
+
+def test_revoke_sessions_invalidates_previous_token_and_audits(factory):
+    user = factory.make("investigation_officer")
+    previous_session = factory.headers(user)
+
+    response = client.post(
+        "/auth/revoke-sessions",
+        headers=previous_session,
+    )
+    assert response.status_code == 200
+    assert response.json()["requires_relogin"] is True
+    assert client.get("/profile", headers=previous_session).status_code == 401
+
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "SESSIONS_REVOKED",
+        ).count() == 1
+
+
+def test_logout_records_current_session_audit(factory):
+    user = factory.make("investigation_officer")
+    response = client.post(
+        "/auth/logout",
+        headers=factory.headers(user),
+    )
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        assert db.query(AuditLog).filter(
+            AuditLog.actor_email == user,
+            AuditLog.action == "AUTH_LOGOUT",
+        ).count() == 1
+
+
 def test_access_grant_listing_requires_review_permission(factory):
     viewer = factory.make("read_only_viewer")
     denied = client.get(
@@ -302,6 +547,52 @@ def test_access_grant_listing_requires_review_permission(factory):
     )
     assert allowed.status_code == 200
     assert isinstance(allowed.json()["items"], list)
+
+
+def test_notification_summary_scopes_registration_approvals_by_permission(factory):
+    administrator = factory.make("system_administrator")
+    investigator = factory.make("investigation_officer")
+    applicant = factory.make("read_only_viewer")
+
+    with SessionLocal() as db:
+        requested_role = (
+            db.query(Role)
+            .filter(Role.slug == "read_only_viewer")
+            .one()
+        )
+        department = (
+            db.query(Department)
+            .filter(Department.code == "INV")
+            .one()
+        )
+        registration = RegistrationRequest(
+            user_email=applicant,
+            requested_role_id=requested_role.role_id,
+            requested_department_id=department.department_id,
+            status="pending",
+            email_verified_at=datetime.now(timezone.utc),
+        )
+        db.add(registration)
+        db.commit()
+        registration_id = registration.request_id
+
+    admin_summary = client.get(
+        "/notifications/summary",
+        headers=factory.headers(administrator),
+    )
+    investigator_summary = client.get(
+        "/notifications/summary",
+        headers=factory.headers(investigator),
+    )
+
+    assert admin_summary.status_code == 200
+    assert investigator_summary.status_code == 200
+    admin_items = admin_summary.json()["items"]
+    investigator_items = investigator_summary.json()["items"]
+    target_id = f"registration:{registration_id}"
+    assert target_id in {item["id"] for item in admin_items}
+    assert target_id not in {item["id"] for item in investigator_items}
+    assert admin_summary.json()["actionable_count"] >= 1
 
 
 # ----------------------------------------------------------------------
@@ -346,3 +637,73 @@ def test_case_creation_allowed_with_permission_and_department(factory):
     data = listing.json()
     cases = data["cases"] if isinstance(data, dict) else data
     assert case_id in [c["case_id"] for c in cases]
+
+
+def test_case_status_transitions_are_scoped_and_audited(factory):
+    officer = factory.make("senior_investigation_officer", with_inv_department=True)
+    outsider = factory.make("investigation_officer")
+    created = client.post(
+        "/cases/",
+        json=CASE_PAYLOAD,
+        headers=factory.headers(officer),
+    )
+    assert created.status_code == 200
+    case_id = created.json()["case_id"]
+    factory.case_ids.append(case_id)
+
+    denied = client.patch(
+        f"/cases/{case_id}/status",
+        json={"status": "Under Investigation"},
+        headers=factory.headers(outsider),
+    )
+    assert denied.status_code == 403
+
+    current_status = "Open"
+    for next_status in ("Under Investigation", "Closed", "Archived"):
+        response = client.patch(
+            f"/cases/{case_id}/status",
+            json={"status": next_status},
+            headers=factory.headers(officer),
+        )
+        assert response.status_code == 200
+        assert response.json()["case"]["status"] == next_status
+        current_status = next_status
+
+    invalid_transition = client.patch(
+        f"/cases/{case_id}/status",
+        json={"status": "Active"},
+        headers=factory.headers(officer),
+    )
+    assert invalid_transition.status_code == 409
+    assert current_status == "Archived"
+
+    with SessionLocal() as db:
+        audit_details = [
+            row.details
+            for row in db.query(AuditLog)
+            .filter(
+                AuditLog.case_id == case_id,
+                AuditLog.action == "CASE_STATUS_CHANGED",
+            )
+            .all()
+        ]
+    assert len(audit_details) == 3
+
+
+def test_closing_case_requires_cases_close_permission(factory):
+    officer = factory.make("investigation_officer", with_inv_department=True)
+    created = client.post(
+        "/cases/",
+        json=CASE_PAYLOAD,
+        headers=factory.headers(officer),
+    )
+    assert created.status_code == 200
+    case_id = created.json()["case_id"]
+    factory.case_ids.append(case_id)
+
+    response = client.patch(
+        f"/cases/{case_id}/status",
+        json={"status": "Closed"},
+        headers=factory.headers(officer),
+    )
+    assert response.status_code == 403

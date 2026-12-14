@@ -50,12 +50,13 @@ Vite runs at `http://localhost:5173`. `VITE_API_URL` in `frontend\.env` can poin
 
 ### Tests and production build
 
-Run backend tests from `backend` and the production frontend build from `frontend`:
+Run the backend test suite, frontend lint, and production build:
 
 ```powershell
 Set-Location .\backend
 .\.venv\Scripts\python.exe -m pytest
 Set-Location ..\frontend
+npm run lint
 npm run build
 ```
 
@@ -85,11 +86,21 @@ Alembic seeds 18 permission-based roles: Super Administrator, System Administrat
 ## Current features
 
 - JWT authentication, account activation, registration approval, and email verification.
+- Settings with an authenticated user's profile, assigned roles/departments, and effective permissions; non-secret system status is limited to users with `settings.view`.
+- Authenticated password changes with current-password verification and strength requirements, plus generic-response forgotten-password resets using email OTP.
 - Department and case-scoped RBAC, assignments, and expiring, exact-scope access requests with approval and revocation.
+- Audited case status transitions using the existing title-case statuses: Open → Active / Under Investigation / Closed; Active ↔ Under Investigation; Active / Under Investigation → Closed; Closed → Active / Archived; Archived is terminal. Case updates require `cases.update`; closing or archiving also requires `cases.close`. Closed and archived cases reject new evidence and versions at the API.
 - Encrypted evidence storage, SHA-256 integrity verification, immutable version history, and audit events for integrity outcomes.
+- Permission- and scope-checked in-browser evidence previews for PDF, PNG/JPEG/WEBP/GIF, TXT, CSV, JSON, and LOG files. Preview bytes are decrypted and integrity-verified; successful previews are recorded in the audit log.
+- A dynamically scoped in-app notifications feed for registration approvals, assigned access reviews, retention deadlines, and recent access decisions or grant revocations.
+- Authentication throttling uses sliding windows: login 5/email and 30/IP per 15 minutes; registration submission 3/email and 20/IP per hour; email verification 5/email and 30/IP per 15 minutes; OTP resend 5/email and 20/IP per hour; password-reset requests 3/email and 20/IP per hour; reset-code attempts 5/email and 30/IP per 15 minutes. Lockouts return HTTP 429 with `Retry-After` and are recorded in Audit Logs.
+- Server-validated token versions support `POST /auth/logout`, `POST /auth/revoke-sessions`, password-change session rotation, and immediate revocation of previous sessions after password reset. Explicit logout records the current session event; sign-out-all-devices requires signing in again.
 - Evidence retention dates and legal holds, with backend enforcement against new versions while either control is active.
+- Retention-expired evidence archiving and disposal for users with `evidence.manage_retention` and matching evidence/case scope. Both actions require no active legal hold and an expired retention date. Archiving retains stored content; disposal removes the original and version files while preserving evidence, version, and audit metadata.
 - Chain-of-custody history, department/case/status/action/date filters, CSV exports, and printable reports.
 - Permission-scoped audit-log search and filtering with CSV export and printable reports.
 - Department, membership, approval-authority, and user/role administration.
 
-Evidence hashes are calculated over plaintext consistently at upload and checked after decryption. Retention and legal-hold controls apply to evidence changes through the application API; they do not replace database backups or operational retention policy.
+Evidence hashes are calculated over plaintext consistently at upload and checked after decryption. Retention, legal-hold, case lifecycle, and disposal controls are enforced by the application API as well as reflected in the UI; they do not replace database backups or operational retention policy. The OTP mail flow requires a configured email provider and an `EMAIL_OTP_SECRET` of at least 32 bytes.
+
+The P5-B Alembic migration `20261214_auth_security` adds `users.token_version` (existing accounts start at version 0) and the indexed `auth_rate_limit_events` table, which stores keyed hashes rather than raw email/IP rate-limit identifiers. Apply it with `alembic upgrade head`; existing version-0 JWTs remain valid until a password change/reset or explicit session revocation. Authenticated entry points are `POST /auth/login`, `/auth/logout`, and `/auth/revoke-sessions`; existing `/login`, `/registration/verify-email`, and `/registration/resend-code` routes remain supported, with `/auth/verify-email` and `/auth/resend-otp` aliases.

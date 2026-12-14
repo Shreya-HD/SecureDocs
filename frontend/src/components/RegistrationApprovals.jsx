@@ -21,10 +21,31 @@ function RegistrationApprovals() {
   const [rejectingId, setRejectingId] = useState(null);
   const [comments, setComments] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    api.get("/registration-requests/pending")
+      .then((response) => {
+        if (active) setRequests(response.data.requests || []);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err.response?.data?.detail ||
+              "Unable to load pending registration requests."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function loadRequests() {
     setLoading(true);
     setError("");
-
     try {
       const response = await api.get("/registration-requests/pending");
       setRequests(response.data.requests || []);
@@ -37,10 +58,6 @@ function RegistrationApprovals() {
       setLoading(false);
     }
   }
-
-  useEffect(() => {
-    loadRequests();
-  }, []);
 
   async function handleApprove(requestId) {
     const confirmed = window.confirm(

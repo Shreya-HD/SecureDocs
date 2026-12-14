@@ -1,6 +1,6 @@
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Request
 from pydantic import BaseModel, EmailStr
 
 from sqlalchemy.orm import Session
@@ -8,13 +8,14 @@ from sqlalchemy import text
 
 from database import get_db, engine, PGDATABASE
 from db_models import User
-from rbac_models import Department, UserDepartment
+from rbac_models import Department, Role, UserDepartment, UserRole
 from rbac_service import get_user_permission_keys, user_has_role_permission
 
 from auth import (
     verify_password,
     create_access_token
 )
+from auth_rate_limit import consume_auth_attempt, clear_auth_attempts
 
 from dependencies import get_current_user, require_roles
 
@@ -32,6 +33,9 @@ from registration_routes import router as registration_router
 from user_management_routes import router as user_management_router
 from audit_routes import router as audit_router
 from custody_routes import router as custody_router
+from settings_routes import router as settings_router
+from auth_routes import router as auth_router
+from notifications_routes import router as notifications_router
 
 
 # ==========================================================
@@ -74,6 +78,9 @@ app.include_router(registration_router)
 app.include_router(user_management_router)
 app.include_router(audit_router)
 app.include_router(custody_router)
+app.include_router(settings_router)
+app.include_router(auth_router)
+app.include_router(notifications_router)
 
 
 # ==========================================================
@@ -148,12 +155,21 @@ def database_test(
 # ==========================================================
 
 @app.post("/login")
+@app.post("/auth/login", include_in_schema=False)
 def login_user(
     user: LoginRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
 
     email = str(user.email).strip().lower()
+    ip_address = request.client.host if request.client else None
+    consume_auth_attempt(
+        db,
+        operation="login",
+        email=email,
+        ip_address=ip_address,
+    )
 
     existing_user = db.query(User).filter(
         User.email == email
@@ -180,8 +196,15 @@ def login_user(
             detail="Invalid email or password"
         )
 
+    clear_auth_attempts(
+        db,
+        operation="login",
+        email=email,
+        ip_address=ip_address,
+    )
     access_token = create_access_token({
-        "sub": email
+        "sub": email,
+        "token_version": existing_user.token_version,
     })
 
     return {
@@ -224,9 +247,27 @@ def get_profile(
         .order_by(Department.name)
         .all()
     )
+    role_rows = (
+        db.query(Role.slug, Role.name, Role.description)
+        .join(UserRole, UserRole.role_id == Role.role_id)
+        .filter(
+            UserRole.user_email == user_email,
+            Role.is_active.is_(True),
+        )
+        .order_by(Role.name)
+        .all()
+    )
 
     profile_user = dict(current_user)
     profile_user["permissions"] = get_user_permission_keys(db, user_email)
+    profile_user["role_details"] = [
+        {
+            "slug": row.slug,
+            "name": row.name,
+            "description": row.description,
+        }
+        for row in role_rows
+    ]
     profile_user["departments"] = [
         {
             "department_id": row.department_id,

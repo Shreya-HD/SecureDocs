@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   UploadCloud,
@@ -18,6 +18,9 @@ import {
   X,
   Upload,
   LockKeyhole,
+  Archive,
+  Trash2,
+  Eye,
 } from "lucide-react";
 
 import api from "../api";
@@ -27,10 +30,20 @@ import { hasPermission } from "../permissions";
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 const ALLOWED_EXTENSIONS = [
-  ".pdf", ".jpg", ".jpeg", ".png", ".gif",
+  ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif",
   ".mp4", ".mov", ".avi", ".doc", ".docx",
-  ".txt", ".xlsx", ".csv", ".zip"
+  ".txt", ".log", ".json", ".xlsx", ".csv", ".zip"
 ];
+
+const EVIDENCE_OPEN_CASE_STATUSES = new Set([
+  "Open",
+  "Active",
+  "Under Investigation",
+]);
+
+function caseAcceptsEvidence(caseRecord) {
+  return Boolean(caseRecord && EVIDENCE_OPEN_CASE_STATUSES.has(caseRecord.status));
+}
 
 
 function formatFileSize(bytes) {
@@ -88,6 +101,13 @@ const [verifyingId, setVerifyingId] = useState("");
   const [versionUploading, setVersionUploading] = useState(false);
   const [versionBusyId, setVersionBusyId] = useState("");
   const [versionIntegrityStatuses, setVersionIntegrityStatuses] = useState({});
+  const [previewEvidence, setPreviewEvidence] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [previewText, setPreviewText] = useState("");
+  const [previewType, setPreviewType] = useState("");
+  const previewRequestId = useRef(0);
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -102,8 +122,24 @@ const [verifyingId, setVerifyingId] = useState("");
   const [retentionUntil, setRetentionUntil] = useState("");
   const [legalHold, setLegalHold] = useState(false);
   const [retentionBusy, setRetentionBusy] = useState(false);
+  const [dispositionBusyId, setDispositionBusyId] = useState("");
   const canVerify = hasPermission(currentUser, "evidence.verify");
   const canManageRetention = hasPermission(currentUser, "evidence.manage_retention");
+  const selectedUploadCase = cases.find((item) => item.case_id === selectedCase);
+  const versionCase = versionEvidence
+    ? cases.find((item) => item.case_id === versionEvidence.case_id)
+    : null;
+  const versionCaseAcceptsEvidence = caseAcceptsEvidence(versionCase);
+  const versionCanBeUpdated = Boolean(
+    versionEvidence &&
+      versionCaseAcceptsEvidence &&
+      !["Archived", "Disposal Pending", "Disposed"].includes(versionEvidence.status)
+  );
+
+  useEffect(() => {
+    if (!previewUrl) return undefined;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
   // ---------------------------------------
   // LOAD CASES AND EVIDENCE
@@ -336,6 +372,41 @@ const [verifyingId, setVerifyingId] = useState("");
     }
   }
 
+  async function applyDisposition(item, action) {
+    if (!item.retention_expired || item.legal_hold) return;
+    if (action === "dispose" && !window.confirm(
+      "Permanently remove the stored evidence files and versions? Audit and metadata records will remain."
+    )) {
+      return;
+    }
+
+    setDispositionBusyId(item.evidence_id);
+    setError("");
+    setSuccess("");
+    try {
+      const response = await api.post(
+        `/evidence/${encodeURIComponent(item.evidence_id)}/disposition`,
+        { action }
+      );
+      setSuccess(response.data.message || `Evidence ${action} completed.`);
+      await loadData({
+        search: searchTerm,
+        case_id: caseFilter,
+        department_id: departmentFilter,
+        status: statusFilter,
+        date_from: dateFrom,
+        date_to: dateTo,
+      });
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+          `Unable to ${action} evidence. Please try again.`
+      );
+    } finally {
+      setDispositionBusyId("");
+    }
+  }
+
   // ---------------------------------------
   // DOWNLOAD EVIDENCE
   // ---------------------------------------
@@ -387,6 +458,88 @@ const [verifyingId, setVerifyingId] = useState("");
     } finally {
       setDownloadingId("");
     }
+  }
+
+  async function handlePreview(item) {
+    previewRequestId.current += 1;
+    const requestId = previewRequestId.current;
+    setPreviewEvidence(item);
+    setPreviewLoading(true);
+    setPreviewError("");
+    setPreviewUrl("");
+    setPreviewText("");
+    setPreviewType("");
+
+    try {
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(item.evidence_id)}/preview`,
+        { responseType: "blob" }
+      );
+      if (requestId !== previewRequestId.current) return;
+
+      const blob = response.data;
+      const contentType = (
+        response.headers["content-type"] ||
+        blob.type ||
+        ""
+      ).split(";")[0].toLowerCase();
+      setPreviewType(contentType);
+
+      if (
+        contentType === "application/pdf" ||
+        contentType.startsWith("image/")
+      ) {
+        setPreviewUrl(URL.createObjectURL(blob));
+      } else if (
+        contentType.startsWith("text/") ||
+        contentType === "application/json"
+      ) {
+        const content = await blob.text();
+        if (requestId !== previewRequestId.current) return;
+        if (contentType === "application/json") {
+          try {
+            setPreviewText(JSON.stringify(JSON.parse(content), null, 2));
+          } catch {
+            setPreviewText(content);
+          }
+        } else {
+          setPreviewText(content);
+        }
+      } else {
+        setPreviewError(
+          "In-browser preview is not supported for this file format. Close this panel and use Download if available."
+        );
+      }
+    } catch (err) {
+      if (requestId !== previewRequestId.current) return;
+      if (err.response?.status === 415) {
+        setPreviewError(
+          "In-browser preview is not supported for this file format. Close this panel and use Download if available."
+        );
+      } else if (err.response?.status === 410) {
+        setPreviewError("This evidence has been disposed and is no longer available.");
+      } else if (err.response?.status === 409) {
+        setPreviewError("Integrity verification failed; this evidence cannot be previewed.");
+      } else {
+        setPreviewError(
+          err.response?.data?.detail || "Unable to load this evidence preview."
+        );
+      }
+    } finally {
+      if (requestId === previewRequestId.current) {
+        setPreviewLoading(false);
+      }
+    }
+  }
+
+  function closePreview() {
+    previewRequestId.current += 1;
+    setPreviewEvidence(null);
+    setPreviewLoading(false);
+    setPreviewUrl("");
+    setPreviewText("");
+    setPreviewType("");
+    setPreviewError("");
   }
 
 
@@ -694,16 +847,27 @@ const [verifyingId, setVerifyingId] = useState("");
 
               <option value="">Choose a case</option>
 
-              {cases.map((item) => (
-
-                <option key={item.case_id} value={item.case_id}>
-                  {item.case_id} — {item.case_title}
-                </option>
-
-              ))}
+              {cases.map((item) => {
+                const acceptsEvidence = caseAcceptsEvidence(item);
+                return (
+                  <option
+                    key={item.case_id}
+                    value={item.case_id}
+                    disabled={!acceptsEvidence}
+                  >
+                    {item.case_id} — {item.case_title}
+                    {!acceptsEvidence ? ` (${item.status}; uploads disabled)` : ""}
+                  </option>
+                );
+              })}
 
             </select>
 
+            {selectedUploadCase && !caseAcceptsEvidence(selectedUploadCase) && (
+              <p className="mt-2 text-xs text-[#a12b3c]">
+                This case is {selectedUploadCase.status.toLowerCase()}. Reopen it in Case Management before adding evidence.
+              </p>
+            )}
             {cases.length === 0 && !loading && (
 
               <p className="text-xs text-[#a77920] mt-2">
@@ -723,7 +887,7 @@ const [verifyingId, setVerifyingId] = useState("");
               Select Evidence File
             </label>
 
-            <label className="flex flex-col items-center justify-center gap-3 min-h-40 border-2 border-dashed border-[#d5d2c9] hover:border-[#087e83] bg-[#faf9f6] rounded-2xl p-6 cursor-pointer transition">
+            <label className={`flex flex-col items-center justify-center gap-3 min-h-40 border-2 border-dashed border-[#d5d2c9] bg-[#faf9f6] rounded-2xl p-6 transition ${caseAcceptsEvidence(selectedUploadCase) ? "hover:border-[#087e83] cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
 
               <div className="p-3 bg-[#e1f2ef] rounded-full">
 
@@ -750,6 +914,7 @@ const [verifyingId, setVerifyingId] = useState("");
               <input
                 type="file"
                 className="hidden"
+                disabled={!caseAcceptsEvidence(selectedUploadCase)}
                 accept={ALLOWED_EXTENSIONS.join(",")}
                 onChange={(event) => {
                   setSelectedFile(event.target.files?.[0] || null);
@@ -804,7 +969,12 @@ const [verifyingId, setVerifyingId] = useState("");
 
             <button
               type="submit"
-              disabled={uploading || loading || cases.length === 0}
+              disabled={
+                uploading ||
+                loading ||
+                cases.length === 0 ||
+                !caseAcceptsEvidence(selectedUploadCase)
+              }
               className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] disabled:opacity-50 disabled:cursor-not-allowed text-white px-6 py-3 rounded-xl text-sm font-semibold shadow-md shadow-teal-900/10 transition"
             >
 
@@ -875,6 +1045,9 @@ const [verifyingId, setVerifyingId] = useState("");
             <option value="Pending">Pending</option>
             <option value="Approved">Approved</option>
             <option value="Rejected">Rejected</option>
+            <option value="Archived">Archived</option>
+            <option value="Disposal Pending">Disposal Pending</option>
+            <option value="Disposed">Disposed</option>
           </select>
           <label className="text-xs text-[#64748b]">
             From
@@ -1029,6 +1202,9 @@ const [verifyingId, setVerifyingId] = useState("");
                       </p>
                       {item.legal_hold && <p className="mt-1 text-xs font-semibold text-[#a12b3c]">Legal hold active</p>}
                       {item.retention_active && <p className="mt-1 text-xs text-[#8b6824]">Retained until {formatDate(item.retention_until)}</p>}
+                      {canManageRetention && item.legal_hold && <p className="mt-1 text-xs text-[#a12b3c]">Disposition blocked by legal hold.</p>}
+                      {canManageRetention && item.retention_active && <p className="mt-1 text-xs text-[#8b6824]">Disposition available after retention expires.</p>}
+                      {canManageRetention && !item.legal_hold && !item.retention_until && <p className="mt-1 text-xs text-[#84909f]">Set a retention date before archive or disposal.</p>}
 
                     </td>
 
@@ -1036,6 +1212,15 @@ const [verifyingId, setVerifyingId] = useState("");
                     <td className="py-4 px-3 text-right">
 
                       <div className="inline-flex items-center gap-2">
+                        <button
+                          onClick={() => handlePreview(item)}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#e9eef5] px-3 py-2 text-xs font-semibold text-[#14243a] transition hover:bg-[#dce5ef]"
+                          aria-label={`Preview ${item.original_filename}`}
+                        >
+                          <Eye size={15} />
+                          Preview
+                        </button>
+
                         {canVerify && <button
                           onClick={() => handleVerify(item)}
                           disabled={verifyingId === item.evidence_id}
@@ -1056,6 +1241,34 @@ const [verifyingId, setVerifyingId] = useState("");
                           <LockKeyhole size={15} />
                           Retention
                         </button>}
+
+                        {canManageRetention &&
+                          item.retention_expired &&
+                          !item.legal_hold &&
+                          !["Archived", "Disposal Pending", "Disposed"].includes(item.status) && (
+                            <button
+                              onClick={() => applyDisposition(item, "archive")}
+                              disabled={dispositionBusyId === item.evidence_id}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#e8e7e2] px-3 py-2 text-xs font-semibold text-[#475569] transition hover:bg-[#d8d6cf] disabled:opacity-50"
+                            >
+                              <Archive size={14} />
+                              Archive
+                            </button>
+                          )}
+
+                        {canManageRetention &&
+                          item.retention_expired &&
+                          !item.legal_hold &&
+                          item.status !== "Disposed" && (
+                            <button
+                              onClick={() => applyDisposition(item, "dispose")}
+                              disabled={dispositionBusyId === item.evidence_id}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#f3e7e9] px-3 py-2 text-xs font-semibold text-[#773b45] transition hover:bg-[#ead5d9] disabled:opacity-50"
+                            >
+                              <Trash2 size={14} />
+                              {item.status === "Disposal Pending" ? "Retry dispose" : "Dispose"}
+                            </button>
+                          )}
 
                         <button
                           onClick={() => loadVersionHistory(item)}
@@ -1094,6 +1307,70 @@ const [verifyingId, setVerifyingId] = useState("");
         )}
 
       </div>
+
+      {previewEvidence && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#101b2b]/70 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="evidence-preview-title"
+            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            <header className="flex items-start justify-between gap-4 border-b border-[#e5e1d8] p-5">
+              <div className="min-w-0">
+                <h3 id="evidence-preview-title" className="truncate text-lg font-bold text-[#14243a]">
+                  Evidence Preview
+                </h3>
+                <p className="mt-1 break-all text-sm text-[#64748b]">
+                  {previewEvidence.original_filename}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closePreview}
+                aria-label="Close evidence preview"
+                className="rounded-lg p-2 text-[#64748b] hover:bg-[#f1f4f5] hover:text-[#14243a]"
+              >
+                <X size={19} />
+              </button>
+            </header>
+            <div className="min-h-64 flex-1 overflow-auto bg-[#f7f6f2] p-4">
+              {previewLoading ? (
+                <div className="flex min-h-64 items-center justify-center gap-3 text-sm text-[#64748b]">
+                  <RefreshCw size={18} className="animate-spin" />
+                  Verifying and loading preview...
+                </div>
+              ) : previewError ? (
+                <div className="flex min-h-64 items-center justify-center">
+                  <p role="status" className="max-w-xl rounded-xl border border-[#eadbb6] bg-[#f8f3e7] p-5 text-center text-sm text-[#786b50]">
+                    {previewError}
+                  </p>
+                </div>
+              ) : previewUrl && previewType.startsWith("image/") ? (
+                <div className="flex min-h-64 items-center justify-center">
+                  <img
+                    src={previewUrl}
+                    alt={`Preview of ${previewEvidence.original_filename}`}
+                    className="max-h-[72vh] max-w-full rounded-lg object-contain"
+                  />
+                </div>
+              ) : previewUrl && previewType === "application/pdf" ? (
+                <iframe
+                  title={`Preview of ${previewEvidence.original_filename}`}
+                  src={previewUrl}
+                  sandbox="allow-same-origin"
+                  referrerPolicy="no-referrer"
+                  className="h-[72vh] w-full rounded-lg border border-[#e5e1d8] bg-white"
+                />
+              ) : previewText ? (
+                <pre className="max-h-[72vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[#e5e1d8] bg-white p-5 font-mono text-sm leading-relaxed text-[#14243a]">
+                  {previewText}
+                </pre>
+              ) : null}
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* EVIDENCE VERSION HISTORY MODAL */}
       {versionEvidence && (
@@ -1230,9 +1507,17 @@ const [verifyingId, setVerifyingId] = useState("");
                     <p className="mt-1 text-xs text-[#84909f]">The existing versions remain preserved.</p>
                   </div>
                 </div>
+                {!versionCanBeUpdated && (
+                  <p className="mb-3 rounded-lg bg-[#f3e7e9] p-3 text-xs text-[#773b45]">
+                    {["Archived", "Disposal Pending", "Disposed"].includes(versionEvidence.status)
+                      ? `This evidence is ${versionEvidence.status.toLowerCase()} and cannot receive new versions.`
+                      : "This case is closed or archived. Reopen it in Case Management before adding a new version."}
+                  </p>
+                )}
                 <label className="mb-2 block text-xs font-semibold text-[#475569]">New version file</label>
                 <input
                   type="file"
+                  disabled={!versionCanBeUpdated}
                   accept={ALLOWED_EXTENSIONS.join(",")}
                   onChange={(event) => setVersionFile(event.target.files?.[0] || null)}
                   className="block w-full rounded-lg border border-[#dedbd3] bg-[#faf9f6] p-2.5 text-sm text-[#475569] file:mr-3 file:rounded-md file:border-0 file:bg-[#e1f2ef] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#087e83]"
@@ -1241,6 +1526,7 @@ const [verifyingId, setVerifyingId] = useState("");
                 <label className="mb-2 mt-4 block text-xs font-semibold text-[#475569]">Change description (optional)</label>
                 <textarea
                   value={changeDescription}
+                  disabled={!versionCanBeUpdated}
                   onChange={(event) => setChangeDescription(event.target.value)}
                   maxLength={5000}
                   rows={3}
@@ -1251,7 +1537,7 @@ const [verifyingId, setVerifyingId] = useState("");
                   <p className="text-xs text-[#84909f]">Maximum file size: 50 MB</p>
                   <button
                     type="submit"
-                    disabled={versionUploading || !versionFile}
+                    disabled={versionUploading || !versionFile || !versionCanBeUpdated}
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#087e83] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#06696d] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {versionUploading ? <RefreshCw size={16} className="animate-spin" /> : <UploadCloud size={16} />}

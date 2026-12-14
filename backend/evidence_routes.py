@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from cryptography.exceptions import InvalidTag
 
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 from urllib.parse import quote
 
@@ -27,7 +28,13 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from database import get_db
-from db_models import Evidence, Case, AuditLog
+from db_models import (
+    Case,
+    AuditLog,
+    Evidence,
+    EvidenceStorageReference,
+    EvidenceVersion,
+)
 from dependencies import get_current_user
 
 from rbac_service import (
@@ -42,10 +49,12 @@ from evidence_storage_service import (
     new_local_storage_reference,
     new_storage_key,
     resolve_evidence_path,
+    resolve_storage_target,
     store_local_upload,
 )
 
 from evidence_encryption_service import read_evidence_plaintext
+from case_lifecycle_service import require_case_accepts_evidence
 
 
 router = APIRouter(
@@ -61,16 +70,33 @@ router = APIRouter(
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 
 ALLOWED_EXTENSIONS = {
-    ".pdf", ".jpg", ".jpeg", ".png",
+    ".pdf", ".jpg", ".jpeg", ".png", ".webp",
     ".gif", ".mp4", ".mov", ".avi",
-    ".doc", ".docx", ".txt",
+    ".doc", ".docx", ".txt", ".log", ".json",
     ".xlsx", ".csv", ".zip",
+}
+
+PREVIEW_CONTENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".txt": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".json": "application/json",
 }
 
 
 class EvidenceRetentionUpdate(BaseModel):
     legal_hold: bool | None = None
     retention_until: datetime | None = None
+
+
+class EvidenceDispositionRequest(BaseModel):
+    action: Literal["archive", "dispose"]
 
 
 # =======================================
@@ -133,10 +159,17 @@ def evidence_retention_state(evidence):
         "legal_hold": bool(evidence.legal_hold),
         "retention_until": evidence.retention_until,
         "retention_active": bool(retention_until and retention_until > now),
+        "retention_expired": bool(retention_until and retention_until <= now),
     }
 
 
 def require_evidence_mutable(evidence):
+    if evidence.status in {"Archived", "Disposal Pending", "Disposed"}:
+        raise HTTPException(
+            status_code=423,
+            detail=f"Evidence cannot be modified while it is {evidence.status.lower()}.",
+        )
+
     state = evidence_retention_state(evidence)
     if state["legal_hold"]:
         raise HTTPException(
@@ -148,6 +181,55 @@ def require_evidence_mutable(evidence):
             status_code=423,
             detail="Evidence is under active retention and cannot be modified.",
         )
+
+
+def require_evidence_content_available(evidence):
+    if evidence.status in {"Disposal Pending", "Disposed"}:
+        raise HTTPException(
+            status_code=410,
+            detail="Evidence content has been disposed or is being disposed.",
+        )
+
+
+def get_disposal_targets(db, evidence):
+    targets = []
+    reference = db.get(EvidenceStorageReference, evidence.evidence_id)
+    if reference:
+        targets.append(
+            resolve_storage_target(
+                reference.storage_provider,
+                reference.storage_key,
+                reference.legacy_path,
+            )
+        )
+    elif evidence.file_path:
+        targets.append(
+            resolve_storage_target(
+                "local",
+                "",
+                evidence.file_path,
+            )
+        )
+    else:
+        raise HTTPException(
+            status_code=404,
+            detail="Stored evidence file reference is missing.",
+        )
+
+    versions = (
+        db.query(EvidenceVersion)
+        .filter(EvidenceVersion.evidence_id == evidence.evidence_id)
+        .all()
+    )
+    for version in versions:
+        targets.append(
+            resolve_storage_target(
+                version.storage_provider,
+                version.storage_key,
+                version.legacy_path,
+            )
+        )
+    return list(dict.fromkeys(targets))
 
 
 # =======================================
@@ -293,9 +375,12 @@ async def upload_evidence(
         db,
     )
 
-    case = db.query(Case).filter(
-        Case.case_id == case_id
-    ).first()
+    case = (
+        db.query(Case)
+        .filter(Case.case_id == case_id)
+        .with_for_update()
+        .first()
+    )
 
     if not case:
         raise HTTPException(
@@ -313,6 +398,8 @@ async def upload_evidence(
             status_code=403,
             detail="You do not have access to this case",
         )
+
+    require_case_accepts_evidence(case)
 
     if not file.filename:
         raise HTTPException(
@@ -529,6 +616,99 @@ def list_evidence(
 
 
 # =======================================
+# AUDITED IN-BROWSER PREVIEW
+# =======================================
+
+@router.get("/{evidence_id}/preview")
+def preview_evidence(
+    evidence_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    evidence = (
+        db.query(Evidence)
+        .filter(Evidence.evidence_id == evidence_id)
+        .first()
+    )
+    if not evidence:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+
+    check_evidence_access(
+        evidence,
+        current_user,
+        db,
+        "evidence.view",
+    )
+    require_evidence_content_available(evidence)
+
+    extension = Path(evidence.original_filename).suffix.lower()
+    content_type = PREVIEW_CONTENT_TYPES.get(extension)
+    if content_type is None:
+        raise HTTPException(
+            status_code=415,
+            detail="Preview is not supported for this file format.",
+        )
+
+    try:
+        file_path = resolve_evidence_path(evidence, db)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        create_audit_log(
+            db=db,
+            current_user=current_user,
+            action="FILE_MISSING",
+            details="Preview failed because stored evidence is missing",
+            evidence_id=evidence.evidence_id,
+            case_id=evidence.case_id,
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=404,
+            detail="Stored evidence file is missing.",
+        ) from error
+    except StorageProviderUnavailable as error:
+        raise HTTPException(
+            status_code=501,
+            detail="This evidence storage provider is not configured.",
+        ) from error
+
+    plaintext, _ = read_verified_plaintext(
+        evidence,
+        file_path,
+        db,
+        current_user,
+        request,
+    )
+    create_audit_log(
+        db=db,
+        current_user=current_user,
+        action="evidence.preview",
+        details=f"Previewed evidence file: {evidence.original_filename}",
+        evidence_id=evidence.evidence_id,
+        case_id=evidence.case_id,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+
+    return Response(
+        content=plaintext,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": (
+                "inline; filename*=UTF-8''"
+                f"{quote(evidence.original_filename, safe='')}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "SAMEORIGIN",
+        },
+    )
+
+
+# =======================================
 # VERIFY EVIDENCE INTEGRITY
 # =======================================
 
@@ -555,6 +735,7 @@ def verify_evidence(
         db,
         "evidence.verify",
     )
+    require_evidence_content_available(evidence)
 
     try:
         file_path = resolve_evidence_path(evidence, db)
@@ -692,6 +873,11 @@ def update_evidence_retention(
     )
     if not evidence:
         raise HTTPException(status_code=404, detail="Evidence not found")
+    if evidence.status in {"Disposal Pending", "Disposed"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Retention settings cannot be changed after disposal has started.",
+        )
     check_evidence_access(
         evidence,
         current_user,
@@ -739,6 +925,148 @@ def update_evidence_retention(
     }
 
 
+@router.post("/{evidence_id}/disposition")
+def dispose_or_archive_evidence(
+    evidence_id: str,
+    payload: EvidenceDispositionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    require_evidence_permission(
+        current_user,
+        "evidence.manage_retention",
+        db,
+    )
+    evidence = (
+        db.query(Evidence)
+        .filter(Evidence.evidence_id == evidence_id)
+        .with_for_update()
+        .first()
+    )
+    if not evidence:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    check_evidence_access(
+        evidence,
+        current_user,
+        db,
+        "evidence.manage_retention",
+    )
+
+    if evidence.legal_hold:
+        raise HTTPException(
+            status_code=409,
+            detail="Evidence under legal hold cannot be archived or disposed.",
+        )
+    retention_until = evidence.retention_until
+    if retention_until is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Evidence must have an expired retention date before disposition.",
+        )
+    if retention_until.tzinfo is None:
+        retention_until = retention_until.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if retention_until > now:
+        raise HTTPException(
+            status_code=409,
+            detail="Evidence retention period has not expired.",
+        )
+
+    if payload.action == "archive":
+        if evidence.status in {"Archived", "Disposal Pending", "Disposed"}:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Evidence is already {evidence.status.lower()}.",
+            )
+        previous_status = evidence.status
+        evidence.status = "Archived"
+        create_audit_log(
+            db=db,
+            current_user=current_user,
+            action="EVIDENCE_ARCHIVED",
+            details=(
+                f"Archived after retention expired on "
+                f"{retention_until.isoformat()}; previous status: "
+                f"{previous_status}."
+            ),
+            evidence_id=evidence.evidence_id,
+            case_id=evidence.case_id,
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        db.refresh(evidence)
+        return {
+            "evidence_id": evidence.evidence_id,
+            "status": evidence.status,
+            "message": "Evidence archived; stored content and audit metadata were retained.",
+        }
+
+    if evidence.status == "Disposed":
+        raise HTTPException(
+            status_code=409,
+            detail="Evidence content has already been disposed.",
+        )
+
+    targets = get_disposal_targets(db, evidence)
+    evidence.status = "Disposal Pending"
+    create_audit_log(
+        db=db,
+        current_user=current_user,
+        action="EVIDENCE_DISPOSAL_STARTED",
+        details=(
+            f"Disposal started after retention expired on "
+            f"{retention_until.isoformat()}."
+        ),
+        evidence_id=evidence.evidence_id,
+        case_id=evidence.case_id,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+
+    try:
+        for target in targets:
+            if target.exists():
+                target.unlink()
+    except OSError as error:
+        create_audit_log(
+            db=db,
+            current_user=current_user,
+            action="EVIDENCE_DISPOSAL_FAILED",
+            details="Stored content cleanup failed; retry disposal to complete.",
+            evidence_id=evidence.evidence_id,
+            case_id=evidence.case_id,
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence disposal is incomplete; retry the disposal action.",
+        ) from error
+
+    evidence.status = "Disposed"
+    create_audit_log(
+        db=db,
+        current_user=current_user,
+        action="EVIDENCE_DISPOSED",
+        details=(
+            f"Disposed {len(targets)} stored file target(s) after retention "
+            f"expired on {retention_until.isoformat()}; evidence and version "
+            "metadata were retained."
+        ),
+        evidence_id=evidence.evidence_id,
+        case_id=evidence.case_id,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    db.refresh(evidence)
+    return {
+        "evidence_id": evidence.evidence_id,
+        "status": evidence.status,
+        "message": "Evidence content disposed; audit and metadata records were retained.",
+    }
+
+
 # =======================================
 # DOWNLOAD EVIDENCE
 # =======================================
@@ -766,6 +1094,7 @@ def download_evidence(
         db,
         "evidence.download",
     )
+    require_evidence_content_available(evidence)
 
     try:
         file_path = resolve_evidence_path(evidence, db)

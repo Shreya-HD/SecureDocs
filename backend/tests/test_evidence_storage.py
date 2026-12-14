@@ -26,7 +26,13 @@ from db_models import (
 from evidence_encryption_service import MAGIC, read_evidence_plaintext
 from evidence_storage_service import resolve_evidence_path
 from main import app
-from rbac_models import Permission, Role, RolePermission, UserRole
+from rbac_models import (
+    Permission,
+    Role,
+    RolePermission,
+    TemporaryAccessGrant,
+    UserRole,
+)
 
 
 client = TestClient(app)
@@ -63,6 +69,7 @@ def evidence_case(tmp_path, monkeypatch):
     assigned_email = f"storage-assigned-{suffix}@example.test"
     outsider_email = f"storage-outsider-{suffix}@example.test"
     viewer_email = f"storage-viewer-{suffix}@example.test"
+    no_view_email = f"storage-no-view-{suffix}@example.test"
 
     case_id = f"CASE-{suffix[:10].upper()}"
 
@@ -92,6 +99,13 @@ def evidence_case(tmp_path, monkeypatch):
             User(
                 email=viewer_email,
                 full_name="Storage Test Viewer",
+                password=TEST_PASSWORD_HASH,
+                role="viewer",
+                is_active=True,
+            ),
+            User(
+                email=no_view_email,
+                full_name="Storage Test No-View User",
                 password=TEST_PASSWORD_HASH,
                 role="viewer",
                 is_active=True,
@@ -139,6 +153,12 @@ def evidence_case(tmp_path, monkeypatch):
                 user_email=assigned_email,
             )
         )
+        db.add(
+            CaseAssignment(
+                case_id=case_id,
+                user_email=no_view_email,
+            )
+        )
 
         db.commit()
 
@@ -149,6 +169,7 @@ def evidence_case(tmp_path, monkeypatch):
             assigned_email,
             outsider_email,
             viewer_email,
+            no_view_email,
         )
     }
 
@@ -158,6 +179,7 @@ def evidence_case(tmp_path, monkeypatch):
         "assigned_email": assigned_email,
         "outsider_email": outsider_email,
         "viewer_email": viewer_email,
+        "no_view_email": no_view_email,
         "owner_headers": {
             "Authorization": f"Bearer {tokens[owner_email]}"
         },
@@ -170,15 +192,38 @@ def evidence_case(tmp_path, monkeypatch):
         "viewer_headers": {
             "Authorization": f"Bearer {tokens[viewer_email]}"
         },
+        "no_view_headers": {
+            "Authorization": f"Bearer {tokens[no_view_email]}"
+        },
         "storage_root": storage_root,
     }
 
     # Clean up test database records.
     with SessionLocal() as db:
         db.execute(
+            delete(TemporaryAccessGrant).where(
+                TemporaryAccessGrant.user_email.in_(
+                    (
+                        owner_email,
+                        assigned_email,
+                        outsider_email,
+                        viewer_email,
+                        no_view_email,
+                    )
+                )
+            )
+        )
+
+        db.execute(
             delete(UserRole).where(
                 UserRole.user_email.in_(
-                    (owner_email, assigned_email, outsider_email, viewer_email)
+                    (
+                        owner_email,
+                        assigned_email,
+                        outsider_email,
+                        viewer_email,
+                        no_view_email,
+                    )
                 )
             )
         )
@@ -231,6 +276,7 @@ def evidence_case(tmp_path, monkeypatch):
                         assigned_email,
                         outsider_email,
                         viewer_email,
+                        no_view_email,
                     )
                 )
             )
@@ -429,6 +475,93 @@ def test_upload_uses_random_storage_reference_and_case_scope(evidence_case):
     assert viewer_upload.status_code == 403
 
 
+def test_evidence_preview_checks_permission_scope_and_logs(evidence_case):
+    uploaded = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("preview.txt", b"Safe preview text", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    evidence_id = uploaded.json()["evidence_id"]
+
+    no_permission = client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["no_view_headers"],
+    )
+    assert no_permission.status_code == 404
+
+    outside_scope = client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["outsider_headers"],
+    )
+    assert outside_scope.status_code == 404
+
+    owner_preview = client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["owner_headers"],
+    )
+    assert owner_preview.status_code == 200
+    assert owner_preview.content == b"Safe preview text"
+    assert owner_preview.headers["content-type"].startswith("text/plain")
+    assert "inline" in owner_preview.headers["content-disposition"]
+    assert owner_preview.headers["x-content-type-options"] == "nosniff"
+
+    with SessionLocal() as db:
+        evidence_view = (
+            db.query(Permission)
+            .filter(Permission.permission_key == "evidence.view")
+            .one()
+        )
+        now = datetime.now(timezone.utc)
+        db.add(
+            TemporaryAccessGrant(
+                user_email=evidence_case["outsider_email"],
+                granted_by_email=evidence_case["owner_email"],
+                permission_id=evidence_view.permission_id,
+                scope_type="evidence",
+                scope_id=evidence_id,
+                reason="Test exact-evidence preview grant",
+                starts_at=now - timedelta(minutes=1),
+                expires_at=now + timedelta(minutes=30),
+            )
+        )
+        db.commit()
+
+    granted_preview = client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["outsider_headers"],
+    )
+    assert granted_preview.status_code == 200
+    assert granted_preview.content == b"Safe preview text"
+
+    with SessionLocal() as db:
+        preview_events = (
+            db.query(AuditLog)
+            .filter(
+                AuditLog.action == "evidence.preview",
+                AuditLog.evidence_id == evidence_id,
+            )
+            .all()
+        )
+    assert len(preview_events) == 2
+    assert {event.actor_email for event in preview_events} == {
+        evidence_case["owner_email"],
+        evidence_case["outsider_email"],
+    }
+
+    with SessionLocal() as db:
+        item = db.get(Evidence, evidence_id)
+        stored_path = resolve_evidence_path(item, db)
+        stored_path.write_bytes(stored_path.read_bytes() + b"tampered")
+
+    tampered_preview = client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["owner_headers"],
+    )
+    assert tampered_preview.status_code == 409
+
+
 def test_active_retention_and_legal_hold_block_new_versions(evidence_case):
     upload = client.post(
         "/evidence/upload",
@@ -482,6 +615,195 @@ def test_active_retention_and_legal_hold_block_new_versions(evidence_case):
     )
     assert blocked_by_retention.status_code == 423
     assert "retention" in blocked_by_retention.json()["detail"].lower()
+
+
+def test_closed_case_blocks_new_evidence_and_versions(evidence_case):
+    uploaded = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("before-close.txt", b"before close", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    evidence_id = uploaded.json()["evidence_id"]
+
+    admin_email = os.getenv("DEV_SUPER_ADMIN_EMAIL")
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email})}"
+    }
+    closed = client.patch(
+        f"/cases/{evidence_case['case_id']}/status",
+        headers=admin_headers,
+        json={"status": "Closed"},
+    )
+    assert closed.status_code == 200
+
+    new_evidence = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("after-close.txt", b"after close", "text/plain")},
+    )
+    assert new_evidence.status_code == 409
+    assert "closed" in new_evidence.json()["detail"].lower()
+
+    new_version = client.post(
+        f"/evidence/{evidence_id}/versions",
+        headers=evidence_case["owner_headers"],
+        files={"file": ("version-after-close.txt", b"closed case", "text/plain")},
+    )
+    assert new_version.status_code == 409
+    assert "closed" in new_version.json()["detail"].lower()
+
+
+def test_retention_disposition_archives_then_disposes_stored_content(evidence_case):
+    uploaded = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("disposition.txt", b"archive then dispose", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    evidence_id = uploaded.json()["evidence_id"]
+
+    version_response = client.post(
+        f"/evidence/{evidence_id}/versions",
+        headers=evidence_case["owner_headers"],
+        files={"file": ("disposition-v2.txt", b"version to dispose", "text/plain")},
+    )
+    assert version_response.status_code == 200
+
+    admin_email = os.getenv("DEV_SUPER_ADMIN_EMAIL")
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email})}"
+    }
+    expired = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    retention_response = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=admin_headers,
+        json={"legal_hold": False, "retention_until": expired},
+    )
+    assert retention_response.status_code == 200
+    assert retention_response.json()["retention_expired"] is True
+
+    forbidden = client.post(
+        f"/evidence/{evidence_id}/disposition",
+        headers=evidence_case["owner_headers"],
+        json={"action": "dispose"},
+    )
+    assert forbidden.status_code == 403
+
+    with SessionLocal() as db:
+        reference = db.get(EvidenceStorageReference, evidence_id)
+        version = (
+            db.query(EvidenceVersion)
+            .filter(EvidenceVersion.evidence_id == evidence_id)
+            .one()
+        )
+        primary_path = evidence_case["storage_root"] / reference.storage_key
+        version_path = evidence_case["storage_root"] / version.storage_key
+    assert primary_path.is_file()
+    assert version_path.is_file()
+
+    archived = client.post(
+        f"/evidence/{evidence_id}/disposition",
+        headers=admin_headers,
+        json={"action": "archive"},
+    )
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "Archived"
+    assert primary_path.is_file()
+    assert version_path.is_file()
+
+    disposed = client.post(
+        f"/evidence/{evidence_id}/disposition",
+        headers=admin_headers,
+        json={"action": "dispose"},
+    )
+    assert disposed.status_code == 200
+    assert disposed.json()["status"] == "Disposed"
+    assert not primary_path.exists()
+    assert not version_path.exists()
+    assert client.get(
+        f"/evidence/{evidence_id}/download",
+        headers=evidence_case["owner_headers"],
+    ).status_code == 410
+    assert client.get(
+        f"/evidence/{evidence_id}/versions/{version.version_id}/download",
+        headers=evidence_case["owner_headers"],
+    ).status_code == 410
+    assert client.get(
+        f"/evidence/{evidence_id}/preview",
+        headers=evidence_case["owner_headers"],
+    ).status_code == 410
+
+    with SessionLocal() as db:
+        stored = db.get(Evidence, evidence_id)
+        assert stored.status == "Disposed"
+        assert db.query(EvidenceVersion).filter(
+            EvidenceVersion.evidence_id == evidence_id
+        ).count() == 1
+        actions = {
+            row.action
+            for row in db.query(AuditLog)
+            .filter(AuditLog.evidence_id == evidence_id)
+            .all()
+        }
+    assert "EVIDENCE_ARCHIVED" in actions
+    assert "EVIDENCE_DISPOSAL_STARTED" in actions
+    assert "EVIDENCE_DISPOSED" in actions
+
+
+def test_retention_disposition_rejects_legal_hold_and_unexpired_retention(
+    evidence_case,
+):
+    uploaded = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("protected.txt", b"protected", "text/plain")},
+    )
+    assert uploaded.status_code == 200
+    evidence_id = uploaded.json()["evidence_id"]
+
+    admin_email = os.getenv("DEV_SUPER_ADMIN_EMAIL")
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email})}"
+    }
+    expired = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    hold_response = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=admin_headers,
+        json={"legal_hold": True, "retention_until": expired},
+    )
+    assert hold_response.status_code == 200
+
+    held_disposal = client.post(
+        f"/evidence/{evidence_id}/disposition",
+        headers=admin_headers,
+        json={"action": "dispose"},
+    )
+    assert held_disposal.status_code == 409
+    assert "legal hold" in held_disposal.json()["detail"].lower()
+
+    future = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    retained_response = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=admin_headers,
+        json={"legal_hold": False, "retention_until": future},
+    )
+    assert retained_response.status_code == 200
+    active_disposal = client.post(
+        f"/evidence/{evidence_id}/disposition",
+        headers=admin_headers,
+        json={"action": "dispose"},
+    )
+    assert active_disposal.status_code == 409
+    assert "not expired" in active_disposal.json()["detail"].lower()
+
+    with SessionLocal() as db:
+        reference = db.get(EvidenceStorageReference, evidence_id)
+    assert (evidence_case["storage_root"] / reference.storage_key).is_file()
 
 
 def test_new_version_hash_is_plaintext_sha256_and_verifiable(evidence_case):

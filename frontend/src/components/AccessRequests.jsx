@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   KeyRound,
@@ -56,10 +56,7 @@ function AccessRequests({ currentUser }) {
     requested_expires_at: "",
   });
 
-  async function load() {
-    setLoading(true);
-    setError("");
-
+  const load = useCallback(async () => {
     try {
       const jobs = [];
       if (canCreate) {
@@ -102,12 +99,17 @@ function AccessRequests({ currentUser }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, [canCreate, canReview, currentUser]);
 
   useEffect(() => {
     load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
+
+  async function refresh() {
+    setLoading(true);
+    setError("");
+    await load();
+  }
 
   async function submitRequest(event) {
     event.preventDefault();
@@ -138,7 +140,7 @@ function AccessRequests({ currentUser }) {
       });
       setSuccess("Access request submitted for department approval.");
       setForm((prev) => ({ ...prev, scope_id: "", reason: "" }));
-      await load();
+      await refresh();
     } catch (err) {
       setError(err.response?.data?.detail || "Unable to submit access request.");
     }
@@ -163,7 +165,7 @@ function AccessRequests({ currentUser }) {
         );
       }
 
-      await load();
+      await refresh();
     } catch (err) {
       setError(
         typeof err.response?.data?.detail === "string"
@@ -189,7 +191,7 @@ function AccessRequests({ currentUser }) {
         { reason: reason.trim() }
       );
       setSuccess("Temporary access grant revoked.");
-      await load();
+      await refresh();
     } catch (err) {
       setError(
         typeof err.response?.data?.detail === "string"

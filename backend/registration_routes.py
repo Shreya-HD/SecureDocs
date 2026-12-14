@@ -17,6 +17,7 @@ from rbac_models import (
     RegistrationRequest,
 )
 from auth import hash_password
+from auth_rate_limit import consume_auth_attempt, clear_auth_attempts
 from dependencies import get_current_user
 from rbac_service import user_has_role_permission
 
@@ -24,6 +25,7 @@ from email_verification_service import (
     issue_email_verification_code,
     verify_email_verification_code,
     EmailVerificationError,
+    OTP_RESEND_COOLDOWN_SECONDS,
 )
 
 
@@ -176,6 +178,12 @@ def submit_registration(
 ):
 
     email = str(payload.email).strip().lower()
+    consume_auth_attempt(
+        db,
+        operation="registration_submit",
+        email=email,
+        ip_address=get_client_ip(request),
+    )
     full_name = payload.full_name.strip()
 
     if len(full_name) < 2:
@@ -344,12 +352,20 @@ def submit_registration(
 # ==========================================================
 
 @router.post("/registration/resend-code")
+@router.post("/auth/resend-otp", include_in_schema=False)
 def resend_registration_code(
     payload: EmailVerificationResend,
+    request: Request,
     db: Session = Depends(get_db),
 ):
 
     email = str(payload.email).strip().lower()
+    consume_auth_attempt(
+        db,
+        operation="otp_resend",
+        email=email,
+        ip_address=get_client_ip(request),
+    )
 
     registration = (
         db.query(RegistrationRequest)
@@ -392,6 +408,7 @@ def resend_registration_code(
             raise HTTPException(
                 status_code=429,
                 detail=error_message,
+                headers={"Retry-After": str(OTP_RESEND_COOLDOWN_SECONDS)},
             )
 
         raise HTTPException(
@@ -408,6 +425,7 @@ def resend_registration_code(
 # ==========================================================
 
 @router.post("/registration/verify-email")
+@router.post("/auth/verify-email", include_in_schema=False)
 def verify_registration_email(
     payload: EmailVerificationSubmission,
     request: Request,
@@ -415,6 +433,13 @@ def verify_registration_email(
 ):
 
     email = str(payload.email).strip().lower()
+    ip_address = get_client_ip(request)
+    consume_auth_attempt(
+        db,
+        operation="registration_verify",
+        email=email,
+        ip_address=ip_address,
+    )
 
     registration = (
         db.query(RegistrationRequest)
@@ -434,6 +459,12 @@ def verify_registration_email(
         )
 
     if registration.email_verified_at is not None:
+        clear_auth_attempts(
+            db,
+            operation="registration_verify",
+            email=email,
+            ip_address=ip_address,
+        )
         return {
             "message": "Email address has already been verified.",
             "email": email,
@@ -468,6 +499,13 @@ def verify_registration_email(
     now = datetime.now(timezone.utc)
 
     registration.email_verified_at = now
+    clear_auth_attempts(
+        db,
+        operation="registration_verify",
+        email=email,
+        ip_address=ip_address,
+        commit=False,
+    )
 
     write_registration_audit(
         db=db,

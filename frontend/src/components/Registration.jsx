@@ -14,6 +14,27 @@ import {
   RefreshCw,
 } from "lucide-react";
 
+function MessageBox({ children, type = "error" }) {
+  const isSuccess = type === "success";
+
+  return (
+    <div
+      className={`${
+        isSuccess
+          ? "bg-[#EAF6EF] border-[#CDE8D7] text-[#548F70]"
+          : "bg-[#FCECEC] border-[#F3D0D0] text-[#B75D5D]"
+      } border text-sm rounded-xl p-3 flex items-start gap-2`}
+    >
+      {isSuccess ? (
+        <CheckCircle2 size={17} className="shrink-0 mt-0.5" />
+      ) : (
+        <AlertCircle size={17} className="shrink-0 mt-0.5" />
+      )}
+      <span>{children}</span>
+    </div>
+  );
+}
+
 function Registration({ onBackToLogin }) {
   const [form, setForm] = useState({
     full_name: "",
@@ -213,27 +234,6 @@ function Registration({ onBackToLogin }) {
     "w-full bg-[#F7F9FC] border border-[#DFE7EF] rounded-xl py-3.5 pl-11 pr-4 text-[#40566A] placeholder:text-[#A6B3BF] outline-none focus:border-[#8CB6C6] focus:ring-2 focus:ring-[#DDEEF1] transition";
 
   const labelClass = "text-sm font-medium text-[#536779] block mb-2";
-
-  function MessageBox({ children, type = "error" }) {
-    const isSuccess = type === "success";
-
-    return (
-      <div
-        className={`${
-          isSuccess
-            ? "bg-[#EAF6EF] border-[#CDE8D7] text-[#548F70]"
-            : "bg-[#FCECEC] border-[#F3D0D0] text-[#B75D5D]"
-        } border text-sm rounded-xl p-3 flex items-start gap-2`}
-      >
-        {isSuccess ? (
-          <CheckCircle2 size={17} className="shrink-0 mt-0.5" />
-        ) : (
-          <AlertCircle size={17} className="shrink-0 mt-0.5" />
-        )}
-        <span>{children}</span>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#F1F5FB] flex items-center justify-center p-4 sm:p-8">

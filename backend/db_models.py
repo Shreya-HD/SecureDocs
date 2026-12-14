@@ -16,6 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from database import Base
 
@@ -38,12 +39,41 @@ class User(Base):
     )
 
     is_active = Column(Boolean, nullable=False, default=True)
+    token_version = Column(Integer, nullable=False, default=0)
 
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc)
     )
+
+
+class AuthRateLimitEvent(Base):
+    __tablename__ = "auth_rate_limit_events"
+
+    __table_args__ = (
+        Index(
+            "ix_auth_rate_limit_operation_bucket_time",
+            "operation",
+            "bucket_hash",
+            "occurred_at",
+        ),
+        Index("ix_auth_rate_limit_occurred_at", "occurred_at"),
+    )
+
+    event_id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    operation = Column(String(40), nullable=False)
+    bucket_hash = Column(String(64), nullable=False)
+    occurred_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    is_lockout = Column(Boolean, nullable=False, default=False)
 
 
 # =======================================

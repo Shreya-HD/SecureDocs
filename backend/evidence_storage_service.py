@@ -77,6 +77,49 @@ def _resolve_local_path(candidate: Path) -> Path:
         ) from error
 
 
+def resolve_storage_target(
+    storage_provider: str,
+    storage_key: str,
+    legacy_path: str | None = None,
+) -> Path:
+    """Resolve a local storage target safely, including already-missing files."""
+    if storage_provider != "local":
+        raise StorageProviderUnavailable
+
+    if legacy_path:
+        candidate = Path(legacy_path)
+    else:
+        key = PurePosixPath(storage_key)
+        if (
+            key.is_absolute()
+            or not key.parts
+            or any(part in {"", ".", ".."} for part in key.parts)
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail="Stored evidence file is missing",
+            )
+        candidate = STORAGE_DIR.joinpath(*key.parts)
+
+    try:
+        root = STORAGE_DIR.resolve(strict=True)
+        resolved = candidate.resolve(strict=False)
+        if (
+            os.path.commonpath((str(root), str(resolved))) != str(root)
+            or (resolved.exists() and not resolved.is_file())
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail="Stored evidence file is missing",
+            )
+        return resolved
+    except (OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=404,
+            detail="Stored evidence file is missing",
+        ) from error
+
+
 # =======================================
 # STORAGE REFERENCE RESOLUTION
 # =======================================

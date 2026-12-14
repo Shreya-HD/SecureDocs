@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   Building2,
@@ -50,9 +50,7 @@ function DepartmentManagement({ currentUser }) {
   const [approverFrom, setApproverFrom] = useState("");
   const [approverUntil, setApproverUntil] = useState("");
 
-  async function load() {
-    setLoading(true);
-    setError("");
+  const load = useCallback(async () => {
     try {
       const jobs = [
         api.get("/departments/").then((r) => setDepartments(asArray(r.data, "departments", "items"))),
@@ -72,14 +70,10 @@ function DepartmentManagement({ currentUser }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, [canViewUsers]);
 
-  async function loadDetail(id) {
-    if (!id) {
-      setDetail(null);
-      return;
-    }
-    setDetailLoading(true);
+  const loadDetail = useCallback(async (id) => {
+    if (!id) return;
     try {
       const response = await api.get(`/departments/${id}`);
       setDetail(response.data);
@@ -88,16 +82,66 @@ function DepartmentManagement({ currentUser }) {
     } finally {
       setDetailLoading(false);
     }
-  }
-
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    loadDetail(selectedId);
+    let active = true;
+    const jobs = [
+      api.get("/departments/").then((response) => {
+        if (active) {
+          setDepartments(asArray(response.data, "departments", "items"));
+        }
+      }),
+    ];
+    if (canViewUsers) {
+      jobs.push(
+        api
+          .get("/users/")
+          .then((response) => {
+            if (active) setUsers(asArray(response.data, "users", "items"));
+          })
+          .catch(() => {
+            if (active) setUsers([]);
+          })
+      );
+    }
+    Promise.allSettled(jobs).then((results) => {
+      if (!active) return;
+      if (results[0].status === "rejected") {
+        setError("Unable to load departments. Please refresh.");
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [canViewUsers]);
+
+  useEffect(() => {
+    if (!selectedId) return undefined;
+    let active = true;
+    api.get(`/departments/${selectedId}`)
+      .then((response) => {
+        if (active) setDetail(response.data);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err.response?.data?.detail || "Unable to load department detail.");
+        }
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [selectedId]);
+
+  function refreshDepartments() {
+    setLoading(true);
+    setError("");
+    load();
+  }
 
   async function run(action, successMessage) {
     setBusy(true);
@@ -106,8 +150,12 @@ function DepartmentManagement({ currentUser }) {
     try {
       await action();
       setSuccess(successMessage);
+      setLoading(true);
       await load();
-      if (selectedId) await loadDetail(selectedId);
+      if (selectedId) {
+        setDetailLoading(true);
+        await loadDetail(selectedId);
+      }
     } catch (err) {
       setError(
         typeof err.response?.data?.detail === "string"
@@ -209,7 +257,7 @@ function DepartmentManagement({ currentUser }) {
         </div>
 
         <button
-          onClick={load}
+          onClick={refreshDepartments}
           disabled={loading}
           className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-[#dcd8cd] bg-white text-[#14243a] hover:bg-[#f7f6f2] text-sm font-semibold transition disabled:opacity-50"
         >
@@ -291,7 +339,10 @@ function DepartmentManagement({ currentUser }) {
               >
                 <button
                   type="button"
-                  onClick={() => setSelectedId(dept.department_id)}
+                  onClick={() => {
+                    setDetailLoading(true);
+                    setSelectedId(dept.department_id);
+                  }}
                   className="w-full text-left"
                 >
                   <p className="text-sm font-bold text-[#14243a]">

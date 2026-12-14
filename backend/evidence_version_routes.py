@@ -2,9 +2,7 @@
 import hashlib
 import hmac
 import mimetypes
-import os
-
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from datetime import datetime, timezone
 from uuid import uuid4
 from urllib.parse import quote
@@ -25,7 +23,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
-from db_models import Evidence, EvidenceVersion, AuditLog
+from db_models import Case, Evidence, EvidenceVersion, AuditLog
 from dependencies import get_current_user
 
 from rbac_service import (
@@ -37,9 +35,14 @@ from evidence_storage_service import (
     STORAGE_DIR,
     StorageProviderUnavailable,
     new_storage_key,
+    resolve_storage_target,
     store_local_upload,
 )
-from evidence_routes import require_evidence_mutable
+from evidence_routes import (
+    require_evidence_content_available,
+    require_evidence_mutable,
+)
+from case_lifecycle_service import require_case_accepts_evidence
 
 from evidence_encryption_service import read_evidence_plaintext
 
@@ -135,48 +138,11 @@ def create_version_audit(
 
 
 def resolve_version_path(version):
-    if version.storage_provider != "local":
-        raise StorageProviderUnavailable
-
-    if version.legacy_path:
-        candidate = Path(version.legacy_path)
-    else:
-        key = PurePosixPath(version.storage_key)
-
-        if (
-            key.is_absolute()
-            or not key.parts
-            or any(part in {"", ".", ".."} for part in key.parts)
-        ):
-            raise HTTPException(
-                status_code=404,
-                detail="Stored evidence version is missing",
-            )
-
-        candidate = STORAGE_DIR.joinpath(*key.parts)
-
-    try:
-        root = STORAGE_DIR.resolve(strict=True)
-        resolved = candidate.resolve(strict=True)
-
-        if (
-            not resolved.is_file()
-            or os.path.commonpath(
-                (str(root), str(resolved))
-            ) != str(root)
-        ):
-            raise HTTPException(
-                status_code=404,
-                detail="Stored evidence version is missing",
-            )
-
-        return resolved
-
-    except (OSError, ValueError) as error:
-        raise HTTPException(
-            status_code=404,
-            detail="Stored evidence version is missing",
-        ) from error
+    return resolve_storage_target(
+        version.storage_provider,
+        version.storage_key,
+        version.legacy_path,
+    )
 
 
 def get_version(db, evidence_id, version_id):
@@ -374,6 +340,16 @@ async def upload_evidence_version(
             detail="You do not have access to update this evidence",
         )
 
+    case = (
+        db.query(Case)
+        .filter(Case.case_id == evidence.case_id)
+        .with_for_update()
+        .first()
+    )
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    require_case_accepts_evidence(case)
+
     require_evidence_mutable(evidence)
 
     if not file.filename:
@@ -518,6 +494,7 @@ def verify_evidence_version(
         current_user,
         "evidence.verify",
     )
+    require_evidence_content_available(evidence)
 
     version = get_version(
         db,
@@ -573,6 +550,7 @@ def download_evidence_version(
         current_user,
         "evidence.download",
     )
+    require_evidence_content_available(evidence)
 
     version = get_version(
         db,

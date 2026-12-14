@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ClipboardList,
   Search,
@@ -61,13 +61,14 @@ function AuditLogs() {
     return params;
   }
 
-  async function loadAuditLogs(currentOffset = offset) {
-    setLoading(true);
-    setError("");
-
+  const loadAuditLogs = useCallback(async (currentOffset = 0, filters = {}) => {
     try {
       const response = await api.get("/audit-logs/", {
-        params: filterParams(currentOffset),
+        params: {
+          limit: PAGE_SIZE,
+          offset: currentOffset,
+          ...filters,
+        },
       });
 
       setRecords(response.data.items || []);
@@ -90,15 +91,45 @@ function AuditLogs() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadAuditLogs(0);
+    let active = true;
+    api.get("/audit-logs/", {
+      params: { limit: PAGE_SIZE, offset: 0 },
+    })
+      .then((response) => {
+        if (!active) return;
+        setRecords(response.data.items || []);
+        setTotal(response.data.total || 0);
+        setOffset(0);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setRecords([]);
+        setTotal(0);
+        setError(
+          err.response?.data?.detail ||
+            "Unable to load audit records. Please check the backend connection."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  function refreshAuditLogs(currentOffset = offset, filters = filterParams(currentOffset)) {
+    setLoading(true);
+    setError("");
+    loadAuditLogs(currentOffset, filters);
+  }
 
   function applyFilters(event) {
     event.preventDefault();
-    loadAuditLogs(0);
+    refreshAuditLogs(0, filterParams(0));
   }
 
   function clearFilters() {
@@ -188,7 +219,7 @@ function AuditLogs() {
             <Printer size={16} /> Print report
           </button>
           <button
-            onClick={() => loadAuditLogs(offset)}
+            onClick={() => refreshAuditLogs(offset)}
             disabled={loading}
             className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] disabled:opacity-50 text-white px-5 py-3 rounded-xl text-sm font-semibold shadow-md transition"
           >
@@ -513,7 +544,7 @@ function AuditLogs() {
 
             <div className="flex items-center gap-3">
               <button
-                onClick={() => loadAuditLogs(Math.max(0, offset - PAGE_SIZE))}
+                onClick={() => refreshAuditLogs(Math.max(0, offset - PAGE_SIZE))}
                 disabled={offset === 0 || loading}
                 className="flex items-center gap-1 px-4 py-2 rounded-lg border border-[#e5e1d8] text-sm text-[#475569] hover:bg-[#f7f6f2] disabled:opacity-40"
               >
@@ -522,7 +553,7 @@ function AuditLogs() {
               </button>
 
               <button
-                onClick={() => loadAuditLogs(offset + PAGE_SIZE)}
+                onClick={() => refreshAuditLogs(offset + PAGE_SIZE)}
                 disabled={offset + PAGE_SIZE >= total || loading}
                 className="flex items-center gap-1 px-4 py-2 rounded-lg border border-[#e5e1d8] text-sm text-[#475569] hover:bg-[#f7f6f2] disabled:opacity-40"
               >

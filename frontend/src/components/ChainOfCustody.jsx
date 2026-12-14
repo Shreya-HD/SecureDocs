@@ -109,9 +109,6 @@ function ChainOfCustody({ currentUser }) {
   // ---------------------------------------
 
   async function loadEvidence(filters = {}) {
-    setLoading(true);
-    setError("");
-
     try {
       const params = {};
       if (filters.search) params.search = filters.search;
@@ -156,7 +153,41 @@ function ChainOfCustody({ currentUser }) {
 
 
   useEffect(() => {
-    loadEvidence(appliedFilters);
+    let active = true;
+    api.get("/chain-of-custody/")
+      .then((response) => {
+        if (!active) return;
+        const records = Array.isArray(response.data?.items)
+          ? response.data.items
+          : [];
+        setEvidence(records);
+        if (records.length > 0) {
+          setTimelineLoading(true);
+          setSelectedEvidence((previous) =>
+            previous && records.some((item) => item.evidence_id === previous)
+              ? previous
+              : records[0].evidence_id
+          );
+        } else {
+          setSelectedEvidence("");
+          setCustodyData(null);
+          setTimelineLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Evidence loading error:", err);
+        setError(
+          err.response?.data?.detail ||
+            "Unable to load accessible evidence records."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
 
@@ -165,14 +196,7 @@ function ChainOfCustody({ currentUser }) {
   // ---------------------------------------
 
   async function loadTimeline(evidenceId, filters = {}) {
-    if (!evidenceId) {
-      setCustodyData(null);
-      return;
-    }
-
-    setTimelineLoading(true);
-    setError("");
-
+    if (!evidenceId) return;
     try {
       const response = await api.get(
         `/chain-of-custody/${encodeURIComponent(evidenceId)}`,
@@ -197,9 +221,38 @@ function ChainOfCustody({ currentUser }) {
 
 
   useEffect(() => {
-    if (selectedEvidence) {
-      loadTimeline(selectedEvidence, appliedFilters);
-    }
+    if (!selectedEvidence) return undefined;
+    let active = true;
+    api.get(
+      `/chain-of-custody/${encodeURIComponent(selectedEvidence)}`,
+      {
+        params: {
+          action: appliedFilters.action || undefined,
+          date_from: appliedFilters.date_from || undefined,
+          date_to: appliedFilters.date_to || undefined,
+        },
+      }
+    )
+      .then((response) => {
+        if (!active) return;
+        setCustodyData(response.data);
+        setIntegrityStatus("UNVERIFIED");
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Chain of custody loading error:", err);
+        setCustodyData(null);
+        setError(
+          err.response?.data?.detail ||
+            "Unable to load the evidence activity history."
+        );
+      })
+      .finally(() => {
+        if (active) setTimelineLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [selectedEvidence, appliedFilters]);
 
 
@@ -232,7 +285,23 @@ function ChainOfCustody({ currentUser }) {
       date_to: dateTo,
     };
     setAppliedFilters(filters);
+    setLoading(true);
+    setTimelineLoading(true);
+    setError("");
     loadEvidence(filters);
+  }
+
+  function refreshEvidence(filters = {}) {
+    setLoading(true);
+    setError("");
+    loadEvidence(filters);
+  }
+
+  function refreshTimeline(evidenceId, filters = {}) {
+    if (!evidenceId) return Promise.resolve();
+    setTimelineLoading(true);
+    setError("");
+    return loadTimeline(evidenceId, filters);
   }
 
   async function verifySelectedEvidence() {
@@ -243,10 +312,10 @@ function ChainOfCustody({ currentUser }) {
       const response = await api.get(
         `/evidence/${encodeURIComponent(selectedEvidence)}/verify`
       );
-      await loadTimeline(selectedEvidence, appliedFilters);
+      await refreshTimeline(selectedEvidence, appliedFilters);
       setIntegrityStatus(response.data.integrity_status || "VERIFIED");
     } catch (err) {
-      await loadTimeline(selectedEvidence, appliedFilters);
+      await refreshTimeline(selectedEvidence, appliedFilters);
       setIntegrityStatus(err.response?.status === 409 ? "TAMPERED" : "UNVERIFIED");
       setError(
         err.response?.status === 409
@@ -297,7 +366,7 @@ function ChainOfCustody({ currentUser }) {
       setRecipientEmail("");
       setActionReason("");
       setDecisionComment("");
-      await loadTimeline(selectedEvidence);
+      await refreshTimeline(selectedEvidence);
     } catch (err) {
       setActionError(
         typeof err.response?.data?.detail === "string"
@@ -380,10 +449,10 @@ function ChainOfCustody({ currentUser }) {
 
         <button
           onClick={() => {
-            loadEvidence(appliedFilters);
+            refreshEvidence(appliedFilters);
 
             if (selectedEvidence) {
-              loadTimeline(selectedEvidence, appliedFilters);
+              refreshTimeline(selectedEvidence, appliedFilters);
             }
           }}
           disabled={loading || timelineLoading}
@@ -499,6 +568,7 @@ function ChainOfCustody({ currentUser }) {
               setSearchTerm(""); setCaseFilter(""); setDepartmentFilter("");
               setStatusFilter(""); setActionFilter(""); setDateFrom(""); setDateTo("");
               setAppliedFilters({});
+              setLoading(true); setTimelineLoading(true); setError("");
               loadEvidence({});
             }} className="rounded-xl border border-[#e5e1d8] px-4 py-2.5 text-sm font-semibold">Clear</button>
           </div>
@@ -530,7 +600,10 @@ function ChainOfCustody({ currentUser }) {
               <button
                 key={item.evidence_id}
                 type="button"
-                onClick={() => setSelectedEvidence(item.evidence_id)}
+                onClick={() => {
+                  setTimelineLoading(true);
+                  setSelectedEvidence(item.evidence_id);
+                }}
                 className={`w-full flex items-center justify-between gap-4 p-4 rounded-xl border text-left transition ${
                   selectedEvidence === item.evidence_id
                     ? "border-[#087e83] bg-[#eaf5f3]"

@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Users,
   Search,
@@ -29,10 +29,7 @@ function UserManagement({ currentUser }) {
 
   const currentEmail = currentUser?.email?.toLowerCase();
 
-  async function loadData() {
-    setLoading(true);
-    setError("");
-
+  const loadData = useCallback(async () => {
     try {
       // P2: roles list requires roles.view; users list requires
       // users.view. Load independently so a role without roles.view
@@ -60,11 +57,43 @@ function UserManagement({ currentUser }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    Promise.allSettled([
+      api.get("/users/"),
+      api.get("/users/roles"),
+    ])
+      .then(([usersResult, rolesResult]) => {
+        if (!active) return;
+        if (usersResult.status !== "fulfilled") {
+          setError(
+            usersResult.reason.response?.data?.detail ||
+              "Unable to load user management data. Please try again."
+          );
+          return;
+        }
+        setUsers(usersResult.value.data.users || []);
+        setAvailableRoles(
+          rolesResult.status === "fulfilled"
+            ? rolesResult.value.data.roles || []
+            : []
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  function refreshData() {
+    setLoading(true);
+    setError("");
+    loadData();
+  }
 
   const filteredUsers = users.filter((user) => {
     const query = search.toLowerCase();
@@ -117,6 +146,7 @@ function UserManagement({ currentUser }) {
 
       setMessage(`Roles updated successfully for ${email}.`);
       setEditingEmail(null);
+      setLoading(true);
       await loadData();
     } catch (err) {
       setError(
@@ -152,6 +182,7 @@ function UserManagement({ currentUser }) {
         `${user.full_name}'s account has been ${action}d successfully.`
       );
 
+      setLoading(true);
       await loadData();
     } catch (err) {
       setError(
@@ -193,7 +224,7 @@ function UserManagement({ currentUser }) {
         </div>
 
         <button
-          onClick={loadData}
+          onClick={refreshData}
           className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-[#dce5e8] text-[#087e83] hover:bg-[#eaf5f3] text-sm font-semibold"
         >
           <RefreshCw size={17} />

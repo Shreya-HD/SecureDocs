@@ -146,19 +146,17 @@ function Sidebar({ activePage, onNavigate, user }) {
           System
         </p>
 
-        {hasPermission(user, "settings.view") && (
-          <button
-            onClick={() => onNavigate("Settings")}
-            className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-medium transition-all ${
-              activePage === "Settings"
-                ? "bg-[#087e83] text-white border-l-4 border-[#f0c45b]"
-                : "text-white hover:bg-[#706748] hover:text-white"
-            }`}
-          >
-            <Settings size={19} />
-            Settings
-          </button>
-        )}
+        <button
+          onClick={() => onNavigate("Settings")}
+          className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-medium transition-all ${
+            activePage === "Settings"
+              ? "bg-[#087e83] text-white border-l-4 border-[#f0c45b]"
+              : "text-white hover:bg-[#706748] hover:text-white"
+          }`}
+        >
+          <Settings size={19} />
+          Settings
+        </button>
       </nav>
 
       {/* User Profile */}

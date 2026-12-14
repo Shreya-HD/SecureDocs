@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from "react";
+import { useCallback, useState, useEffect } from "react";
 import {
   Search,
   Plus,
@@ -9,10 +9,19 @@ import {
   X,
   RefreshCw,
   Building2,
+  Save,
 } from "lucide-react";
 
 import api from "../api";
 import { hasPermission } from "../permissions";
+
+const CASE_STATUS_TRANSITIONS = {
+  Open: ["Active", "Under Investigation", "Closed"],
+  Active: ["Under Investigation", "Closed"],
+  "Under Investigation": ["Active", "Closed"],
+  Closed: ["Active", "Archived"],
+  Archived: [],
+};
 
 function CaseManagement({ currentUser }) {
   const [cases, setCases] = useState([]);
@@ -22,6 +31,9 @@ function CaseManagement({ currentUser }) {
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingStatus, setSavingStatus] = useState(false);
+  const [statusDraft, setStatusDraft] = useState("");
+  const [statusError, setStatusError] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -33,10 +45,7 @@ function CaseManagement({ currentUser }) {
   });
 
   // Load accessible cases from FastAPI/PostgreSQL
-  async function fetchCases() {
-    setLoading(true);
-    setError("");
-
+  const fetchCases = useCallback(async () => {
     try {
       const response = await api.get("/cases/");
       setCases(response.data.cases || []);
@@ -48,10 +57,28 @@ function CaseManagement({ currentUser }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    fetchCases();
+    let active = true;
+    api.get("/cases/")
+      .then((response) => {
+        if (active) setCases(response.data.cases || []);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err.response?.data?.detail ||
+              "Unable to load cases. Please check your login and backend server."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Search and status filtering
@@ -125,10 +152,12 @@ function CaseManagement({ currentUser }) {
 
   const statusStyle = {
     Open: "bg-[#e9eef5] text-[#31577e] border border-[#d4dfeb]",
+    Active: "bg-[#e1f2ef] text-[#087e83] border border-[#c7e6df]",
     "Under Investigation":
       "bg-[#f8f0dc] text-[#947020] border border-[#eadbb6]",
     Closed:
       "bg-[#e1f2ef] text-[#087e83] border border-[#c7e6df]",
+    Archived: "bg-[#e8e7e2] text-[#64748b] border border-[#d8d6cf]",
   };
 
   function formatDate(value) {
@@ -148,11 +177,41 @@ function CaseManagement({ currentUser }) {
       );
 
       setSelectedCase(response.data);
+      setStatusDraft(response.data.status);
+      setStatusError("");
     } catch (err) {
       setError(
         err.response?.data?.detail ||
         "Unable to retrieve case details."
       );
+    }
+  }
+
+  async function handleStatusUpdate(event) {
+    event.preventDefault();
+    if (!selectedCase || !statusDraft) return;
+    setSavingStatus(true);
+    setStatusError("");
+    try {
+      const response = await api.patch(
+        `/cases/${encodeURIComponent(selectedCase.case_id)}/status`,
+        { status: statusDraft }
+      );
+      const updatedCase = response.data.case;
+      setSelectedCase(updatedCase);
+      setStatusDraft(updatedCase.status);
+      setCases((currentCases) =>
+        currentCases.map((item) =>
+          item.case_id === updatedCase.case_id ? updatedCase : item
+        )
+      );
+      setSuccess(`Case status updated to ${updatedCase.status}.`);
+    } catch (err) {
+      setStatusError(
+        err.response?.data?.detail || "Unable to update case status."
+      );
+    } finally {
+      setSavingStatus(false);
     }
   }
 
@@ -181,7 +240,11 @@ function CaseManagement({ currentUser }) {
 
         <div className="flex gap-3">
           <button
-            onClick={fetchCases}
+            onClick={() => {
+              setLoading(true);
+              setError("");
+              fetchCases();
+            }}
             disabled={loading}
             className="flex items-center justify-center gap-2 bg-white border border-[#e5e1d8] hover:bg-[#f7f6f2] px-4 py-3 rounded-xl text-[#14243a] text-sm disabled:opacity-50"
           >
@@ -286,10 +349,12 @@ function CaseManagement({ currentUser }) {
             >
               <option value="All">All Statuses</option>
               <option value="Open">Open</option>
+              <option value="Active">Active</option>
               <option value="Under Investigation">
                 Under Investigation
               </option>
               <option value="Closed">Closed</option>
+              <option value="Archived">Archived</option>
             </select>
           </div>
         </div>
@@ -599,6 +664,66 @@ function CaseManagement({ currentUser }) {
                   </div>
                 ))}
               </div>
+
+              {hasPermission(currentUser, "cases.update") && (
+                <form
+                  onSubmit={handleStatusUpdate}
+                  className="rounded-xl border border-[#eeeae2] bg-white p-4"
+                >
+                  <label className="block text-xs font-medium text-[#84909f] mb-2">
+                    Update case status
+                  </label>
+                  {(() => {
+                    const canClose = hasPermission(currentUser, "cases.close");
+                    const nextStatuses = (
+                      CASE_STATUS_TRANSITIONS[selectedCase.status] || []
+                    ).filter(
+                      (status) =>
+                        canClose || !["Closed", "Archived"].includes(status)
+                    );
+                    return nextStatuses.length ? (
+                      <div className="flex flex-col gap-3 sm:flex-row">
+                        <select
+                          value={statusDraft}
+                          onChange={(event) => setStatusDraft(event.target.value)}
+                          className="min-w-0 flex-1 rounded-lg border border-[#dedbd3] bg-[#faf9f6] px-3 py-2.5 text-sm text-[#14243a]"
+                        >
+                          <option value={selectedCase.status}>
+                            Current: {selectedCase.status}
+                          </option>
+                          {nextStatuses.map((status) => (
+                            <option key={status} value={status}>
+                              {status}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="submit"
+                          disabled={savingStatus || statusDraft === selectedCase.status}
+                          className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#087e83] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Save size={16} />
+                          {savingStatus ? "Updating..." : "Update status"}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-[#84909f]">
+                        {selectedCase.status === "Archived"
+                          ? "Archived cases are read-only."
+                          : "No further status transitions are available for your role."}
+                      </p>
+                    );
+                  })()}
+                  {statusError && (
+                    <p className="mt-2 text-sm text-[#a12b3c]">{statusError}</p>
+                  )}
+                  {["Closed", "Archived"].includes(selectedCase.status) && (
+                    <p className="mt-2 text-xs text-[#84909f]">
+                      New evidence and versions are blocked until the case is reopened.
+                    </p>
+                  )}
+                </form>
+              )}
 
               <div className="p-4 bg-white border border-[#eeeae2] rounded-xl">
                 <p className="text-xs font-medium text-[#84909f] mb-1">Description</p>

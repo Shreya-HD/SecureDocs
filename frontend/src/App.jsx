@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 
 import {
   BriefcaseBusiness,
-  FolderCheck,
   Clock,
   FileWarning,
   Search,
@@ -13,7 +12,6 @@ import {
   ShieldCheck,
   FileText,
   Upload,
-  UserCheck,
 } from "lucide-react";
 
 import api from "./api";
@@ -26,6 +24,7 @@ import AccessRequests from "./components/AccessRequests";
 import DepartmentManagement from "./components/DepartmentManagement";
 import RegistrationApprovals from "./components/RegistrationApprovals";
 import UserManagement from "./components/UserManagement";
+import SettingsPage from "./components/Settings";
 import Login from "./components/Login";
 import Registration from "./components/Registration";
 import { hasAnyPermission, hasPermission } from "./permissions";
@@ -37,6 +36,13 @@ import { hasAnyPermission, hasPermission } from "./permissions";
 function timeAgo(value) {
   if (!value) return "—";
   const seconds = Math.floor((Date.now() - new Date(value).getTime()) / 1000);
+  if (seconds < 0) {
+    const minutes = Math.ceil(Math.abs(seconds) / 60);
+    if (minutes < 60) return `in ${minutes}m`;
+    const hours = Math.ceil(minutes / 60);
+    if (hours < 24) return `in ${hours}h`;
+    return `in ${Math.ceil(hours / 24)}d`;
+  }
   if (seconds < 60) return "just now";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
@@ -418,15 +424,49 @@ function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [showRegistration, setShowRegistration] = useState(false);
+  const [sessionMessage, setSessionMessage] = useState("");
+  const [notifications, setNotifications] = useState([]);
+  const [notificationCount, setNotificationCount] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsError, setNotificationsError] = useState("");
+
+  useEffect(() => {
+    if (!isLoggedIn) return undefined;
+
+    let cancelled = false;
+    function loadNotifications() {
+      api.get("/notifications/summary")
+        .then((response) => {
+          if (cancelled) return;
+          setNotifications(Array.isArray(response.data?.items) ? response.data.items : []);
+          setNotificationCount(Number(response.data?.actionable_count) || 0);
+          setNotificationsError("");
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setNotificationsError("Notifications could not be loaded.");
+          }
+        });
+    }
+
+    loadNotifications();
+    const intervalId = window.setInterval(loadNotifications, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [isLoggedIn]);
 
   // SESSION EXPIRED OR TOKEN INVALIDATED BY THE API
 
   useEffect(() => {
-    function handleSessionExpired() {
+    function handleSessionExpired(event) {
+      localStorage.removeItem("access_token");
       setUser(null);
       setIsLoggedIn(false);
       setShowRegistration(false);
       setActivePage("Dashboard");
+      setSessionMessage(event.detail?.message || "");
     }
 
     window.addEventListener(
@@ -477,17 +517,29 @@ function App() {
     setIsLoggedIn(true);
     setShowRegistration(false);
     setActivePage("Dashboard");
+    setSessionMessage("");
   }
 
   // LOGOUT
 
   function handleLogout() {
+    const token = localStorage.getItem("access_token");
+    if (token) {
+      api.post(
+        "/auth/logout",
+        {},
+        { headers: { Authorization: `Bearer ${token}` } }
+      ).catch((error) => {
+        console.warn("Could not record server-side logout:", error.message);
+      });
+    }
     localStorage.removeItem("access_token");
 
     setUser(null);
     setIsLoggedIn(false);
     setShowRegistration(false);
     setActivePage("Dashboard");
+    setSessionMessage("");
   }
 
   // LOADING SESSION
@@ -522,6 +574,7 @@ function App() {
       <Login
         onLogin={handleLogin}
         onRegister={() => setShowRegistration(true)}
+        sessionMessage={sessionMessage}
       />
     );
   }
@@ -557,7 +610,7 @@ function App() {
       />
 
       <main className="flex-1 min-w-0 overflow-x-hidden bg-[#f2f0e9]">
-        <header className="min-h-20 bg-white border-b border-[#e5e1d8] px-5 md:px-8 py-3 flex items-center justify-between gap-4">
+        <header className="relative min-h-20 bg-white border-b border-[#e5e1d8] px-5 md:px-8 py-3 flex items-center justify-between gap-4">
           <div className="relative w-full max-w-md">
             <Search
               className="absolute left-4 top-1/2 -translate-y-1/2 text-[#84909f]"
@@ -572,10 +625,86 @@ function App() {
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
-            <button className="relative text-[#64748b] hover:text-[#087e83]">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen((open) => !open)}
+                aria-label={`Notifications${notificationCount ? `, ${notificationCount} actionable` : ""}`}
+                aria-expanded={notificationsOpen}
+                aria-controls="notifications-panel"
+                className="relative rounded-lg p-2 text-[#64748b] transition hover:bg-[#f1f4f5] hover:text-[#087e83]"
+              >
               <Bell size={21} />
-              <span className="absolute -top-1 -right-1 w-2 h-2 bg-[#773b45] rounded-full" />
-            </button>
+                {notificationCount > 0 && (
+                  <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#773b45] px-1 text-center text-[10px] font-bold leading-4 text-white">
+                    {notificationCount > 9 ? "9+" : notificationCount}
+                  </span>
+                )}
+              </button>
+              {notificationsOpen && (
+                <section
+                  id="notifications-panel"
+                  aria-label="Notifications"
+                  className="absolute right-0 top-full z-50 mt-3 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-[#e5e1d8] bg-white shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-[#e5e1d8] px-4 py-3">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#14243a]">Notifications</h2>
+                      <p className="text-xs text-[#84909f]">
+                        {notificationCount} actionable
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setNotificationsOpen(false)}
+                      aria-label="Close notifications"
+                      className="rounded-lg px-2 py-1 text-xs text-[#64748b] hover:bg-[#f1f4f5]"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {notificationsError ? (
+                    <p role="status" className="p-4 text-sm text-[#773b45]">
+                      {notificationsError}
+                    </p>
+                  ) : notifications.length === 0 ? (
+                    <p className="p-5 text-sm text-[#64748b]">No recent notifications.</p>
+                  ) : (
+                    <ul className="max-h-[min(70vh,28rem)] overflow-y-auto">
+                      {notifications.map((item) => (
+                        <li key={item.id} className="border-b border-[#f1f0eb] last:border-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActivePage(item.target);
+                              setNotificationsOpen(false);
+                            }}
+                            className="w-full px-4 py-3 text-left transition hover:bg-[#f7f6f2]"
+                          >
+                            <span className="flex items-start justify-between gap-3">
+                              <span className="text-sm font-semibold text-[#14243a]">
+                                {item.title}
+                              </span>
+                              {item.actionable && (
+                                <span className="shrink-0 rounded-full bg-[#e1f2ef] px-2 py-0.5 text-[10px] font-bold uppercase text-[#087e83]">
+                                  Action
+                                </span>
+                              )}
+                            </span>
+                            <span className="mt-1 block text-xs leading-relaxed text-[#64748b]">
+                              {item.message}
+                            </span>
+                            <span className="mt-2 block text-[11px] text-[#84909f]">
+                              {timeAgo(item.created_at)} · Open {item.target}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+            </div>
 
             <div className="hidden sm:block w-px h-8 bg-[#e5e1d8]" />
 
@@ -619,6 +748,8 @@ function App() {
             <UserManagement currentUser={user} />
           ) : activePage === "Registration Approvals" && hasPermission(user, "users.view") ? (
             <RegistrationApprovals />
+          ) : activePage === "Settings" ? (
+            <SettingsPage currentUser={user} />
           ) : (
             <div className="bg-white border border-[#e5e1d8] rounded-2xl p-8 shadow-sm">
               <h2 className="text-2xl font-bold text-[#14243a]">
@@ -626,9 +757,7 @@ function App() {
               </h2>
 
               <p className="text-[#64748b] mt-2">
-                {activePage === "Settings"
-                  ? "Settings are not available in this build yet. All other modules are permission-gated and enforced by the backend."
-                  : "You do not have permission to access this module, or it is not available for your role."}
+                You do not have permission to access this module, or it is not available for your role.
               </p>
             </div>
           )}
