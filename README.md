@@ -20,7 +20,7 @@ SecureDocs is a React and FastAPI application for scoped management of investiga
    Copy-Item .env.example .env
    ```
 
-   Edit `backend\.env` with the local PostgreSQL password, generated JWT and evidence-encryption keys, an OTP secret, and a development super-administrator password. Do not commit `.env` or use development secrets in production.
+   Edit `backend\.env` with the local PostgreSQL password, generated JWT and evidence-encryption keys, an OTP secret, development super-administrator password, and a strong `DEV_DEMO_ACCOUNT_PASSWORD` (12-128 characters with uppercase, lowercase, a number, and a special character). Do not commit `.env` or use development credentials in production.
 
 3. Create the environment, install dependencies, apply migrations, seed development departments and the initial administrator, and run the API:
 
@@ -104,9 +104,61 @@ In addition to the Super Administrator and department approvers, the seed create
 | `DEMO-ACD-2026-001` | Expense control audit | Active |
 | `DEMO-HRD-2026-001` | Workplace access review | Under Investigation |
 
-Each case has two fictional TXT, CSV, or JSON evidence exhibits stored encrypted under `backend/evidence_storage/demo/`, SHA-256 hashes, retention metadata, custody assignments and audit history. The vigilance and HR examples include legal-hold evidence. Three pending cross-department evidence access requests are included for the review workflow. Seed identities use the reserved `.invalid` domain and are inactive with random, non-recoverable password hashes; they are illustrative records, not demo login accounts.
+Each case has two fictional TXT, CSV, or JSON evidence exhibits stored encrypted under `backend/evidence_storage/demo/`, SHA-256 hashes, retention metadata, custody assignments and audit history. The vigilance and HR examples include legal-hold evidence. Three pending cross-department evidence access requests are included for the review workflow. New active demo accounts use `@securedocs.dev`; old `.invalid` placeholder rows are left inactive to preserve history.
 
-Case, evidence, custody, access-request, and audit identifiers are deterministic. Re-running the seed reuses existing records and files without duplicating them or resetting user-managed statuses, grants, or credentials. If an existing sample file fails authenticated decryption or does not match its seeded hash, the seed stops with an explicit error rather than overwriting it.
+Case, evidence, custody, access-request, and audit identifiers are deterministic. Re-running the seed reuses existing records and files without duplicating them or resetting user-managed statuses, grants, or credentials. Newly created demo accounts use the shared `DEV_DEMO_ACCOUNT_PASSWORD` from local `backend/.env`; existing active account passwords are preserved. The seed is restricted to `APP_ENV=development`. Seeded sign-in still requires email OTP, so use the local console provider or configure a working email provider. If an existing sample file fails authenticated decryption or does not match its seeded hash, the seed stops with an explicit error rather than overwriting it.
+
+### Development seed accounts
+
+The seed creates one account for each active role, distributed across all 14 departments. Their password is the local value of `DEV_DEMO_ACCOUNT_PASSWORD` (never commit or share the filled `.env`). Role account employee IDs follow `DEV-{department code}-{ROLE_SLUG_IN_UPPERCASE}`.
+
+| Email | Password | Role | Employee ID | Department |
+| --- | --- | --- | --- | --- |
+| `demo.role.super_administrator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Super Administrator | `DEV-ADM-SUPER_ADMINISTRATOR` | Administration (ADM) |
+| `demo.role.system_administrator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | System Administrator | `DEV-ADM-SYSTEM_ADMINISTRATOR` | Administration (ADM) |
+| `demo.role.department_head@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Department Head | `DEV-INV-DEPARTMENT_HEAD` | Investigation (INV) |
+| `demo.role.investigation_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Investigation Officer | `DEV-FIV-INVESTIGATION_OFFICER` | Financial Integrity & Vigilance (FIV) |
+| `demo.role.senior_investigation_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Senior Investigation Officer | `DEV-CID-SENIOR_INVESTIGATION_OFFICER` | Cybercrime Investigation (CID) |
+| `demo.role.evidence_collection_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Collection Officer | `DEV-ECD-EVIDENCE_COLLECTION_OFFICER` | Evidence Collection (ECD) |
+| `demo.role.evidence_custodian@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEV-ECSD-EVIDENCE_CUSTODIAN` | Evidence Custody & Storage (ECSD) |
+| `demo.role.forensic_examiner@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Forensic Examiner | `DEV-DFD-FORENSIC_EXAMINER` | Digital Forensics (DFD) |
+| `demo.role.digital_forensic_analyst@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Digital Forensic Analyst | `DEV-DFD-DIGITAL_FORENSIC_ANALYST` | Digital Forensics (DFD) |
+| `demo.role.cybercrime_analyst@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Cybercrime Analyst | `DEV-CID-CYBERCRIME_ANALYST` | Cybercrime Investigation (CID) |
+| `demo.role.incident_response_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Incident Response Officer | `DEV-IRD-INCIDENT_RESPONSE_OFFICER` | Incident Response (IRD) |
+| `demo.role.prosecutor_legal_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Prosecutor / Legal Officer | `DEV-LAD-PROSECUTOR_LEGAL_OFFICER` | Legal Affairs (LAD) |
+| `demo.role.legal_advisor@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Legal Advisor | `DEV-LAD-LEGAL_ADVISOR` | Legal Affairs (LAD) |
+| `demo.role.judge_judicial_reviewer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Judge / Judicial Reviewer | `DEV-JRD-JUDGE_JUDICIAL_REVIEWER` | Judicial Review (JRD) |
+| `demo.role.external_auditor@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | External Auditor | `DEV-ACD-EXTERNAL_AUDITOR` | Audit & Compliance (ACD) |
+| `demo.role.data_protection_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Data Protection Officer | `DEV-DPD-DATA_PROTECTION_OFFICER` | Data Protection & Privacy (DPD) |
+| `demo.role.evidence_review_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Review Officer | `DEV-ERVD-EVIDENCE_REVIEW_OFFICER` | Evidence Review & Verification (ERVD) |
+| `demo.role.read_only_viewer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Read-Only Viewer | `DEV-HRD-READ_ONLY_VIEWER` | Human Resources Investigations (HRD) |
+
+Case owners, custodians, and the additional legal-department access requester are also active users. They use the same local `DEV_DEMO_ACCOUNT_PASSWORD`.
+
+| Email | Password | Role | Employee ID | Department |
+| --- | --- | --- | --- | --- |
+| `demo.cid.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Cybercrime Analyst | `DEMO-CID-ANALYST` | Cybercrime Investigation (CID) |
+| `demo.custodian.cid@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-CID-CUSTODIAN` | Cybercrime Investigation (CID) |
+| `demo.dfd.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Digital Forensic Analyst | `DEMO-DFD-ANALYST` | Digital Forensics (DFD) |
+| `demo.custodian.dfd@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-DFD-CUSTODIAN` | Digital Forensics (DFD) |
+| `demo.fiv.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Investigation Officer | `DEMO-FIV-INVESTIGATOR` | Financial Integrity & Vigilance (FIV) |
+| `demo.custodian.fiv@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-FIV-CUSTODIAN` | Financial Integrity & Vigilance (FIV) |
+| `demo.lad.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Investigation Officer | `DEMO-LAD-INVESTIGATOR` | Legal Affairs (LAD) |
+| `demo.lad.legal-reviewer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Legal Advisor | `DEMO-LAD-REVIEWER` | Legal Affairs (LAD) |
+| `demo.custodian.lad@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-LAD-CUSTODIAN` | Legal Affairs (LAD) |
+| `demo.acd.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Investigation Officer | `DEMO-ACD-INVESTIGATOR` | Audit & Compliance (ACD) |
+| `demo.custodian.acd@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-ACD-CUSTODIAN` | Audit & Compliance (ACD) |
+| `demo.hrd.investigator@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Investigation Officer | `DEMO-HRD-INVESTIGATOR` | Human Resources Investigations (HRD) |
+| `demo.custodian.hrd@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Custodian | `DEMO-HRD-CUSTODIAN` | Human Resources Investigations (HRD) |
+
+The primary `superadmin@securedocs.dev` account retains its existing `DEV_SUPER_ADMIN_PASSWORD` and gets employee ID `DEV-ADM-SUPERADMIN` if it has none. The existing `custodian.p0@test.com` smoke account and password are not modified by the demo seed. These established local accounts are separate from the shared demo-account password:
+
+| Email | Password | Role | Employee ID | Department |
+| --- | --- | --- | --- | --- |
+| `superadmin@securedocs.dev` | `DEV_SUPER_ADMIN_PASSWORD` (existing local value) | Super Administrator; existing Evidence Custodian assignment preserved | `DEV-ADM-SUPERADMIN` (set if missing) | Investigation (INV), Administration (ADM) |
+| `custodian.p0@test.com` | Existing local password (preserved) | Evidence Custodian | Existing value (unchanged) | Investigation (INV), Evidence Custody & Storage (ECSD) |
+
+`users` has no separate persisted email-verification column. Seeded users are provisioned as active development accounts; the existing login OTP flow remains mandatory and verifies access to the configured email delivery channel before issuing a session.
 
 ## Current features
 

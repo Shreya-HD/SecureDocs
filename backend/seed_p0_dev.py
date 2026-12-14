@@ -11,7 +11,6 @@ Credentials come from the environment (see backend/.env):
 import hashlib
 import json
 import os
-import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -62,6 +61,27 @@ DEPARTMENTS = [
     ("FIV", "Financial Integrity & Vigilance", "Fictional financial fraud and vigilance investigations."),
     ("HRD", "Human Resources Investigations", "Fictional internal workplace investigations."),
 ]
+
+ROLE_ACCOUNT_DEPARTMENTS = {
+    "super_administrator": "ADM",
+    "system_administrator": "ADM",
+    "department_head": "INV",
+    "investigation_officer": "FIV",
+    "senior_investigation_officer": "CID",
+    "evidence_collection_officer": "ECD",
+    "evidence_custodian": "ECSD",
+    "forensic_examiner": "DFD",
+    "digital_forensic_analyst": "DFD",
+    "cybercrime_analyst": "CID",
+    "incident_response_officer": "IRD",
+    "prosecutor_legal_officer": "LAD",
+    "legal_advisor": "LAD",
+    "judge_judicial_reviewer": "JRD",
+    "external_auditor": "ACD",
+    "data_protection_officer": "DPD",
+    "evidence_review_officer": "ERVD",
+    "read_only_viewer": "HRD",
+}
 
 
 DEMO_CASES = (
@@ -222,6 +242,7 @@ DEMO_CASES = (
         "owner_role": "legal_advisor",
         "owner_name": "Demo Legal Reviewer",
         "owner_employee_id": "DEMO-LAD-REVIEWER",
+        "owner_email": "demo.lad.legal-reviewer@securedocs.dev",
         "custodian_employee_id": "DEMO-LAD-CUSTODIAN",
         "evidence": (
             {
@@ -354,7 +375,11 @@ DEMO_CASES = (
 DEMO_ACCESS_REQUESTS = (
     {
         "request_key": "demo-access-fiv-ledger-from-legal",
-        "requester_email": "demo.lad.investigator@samples.invalid",
+        "requester_email": "demo.lad.investigator@securedocs.dev",
+        "requester_name": "Demo Legal Department Investigator",
+        "requester_employee_id": "DEMO-LAD-INVESTIGATOR",
+        "requester_role": "investigation_officer",
+        "requester_department": "LAD",
         "evidence_id": "DEMO-EVD-FIV-001",
         "permission_key": "evidence.download",
         "reason": (
@@ -364,7 +389,11 @@ DEMO_ACCESS_REQUESTS = (
     },
     {
         "request_key": "demo-access-lad-checklist-from-vigilance",
-        "requester_email": "demo.fiv.investigator@samples.invalid",
+        "requester_email": "demo.fiv.investigator@securedocs.dev",
+        "requester_name": "Demo Vigilance Investigator",
+        "requester_employee_id": "DEMO-FIV-INVESTIGATOR",
+        "requester_role": "investigation_officer",
+        "requester_department": "FIV",
         "evidence_id": "DEMO-EVD-LAD-001",
         "permission_key": "evidence.view",
         "reason": (
@@ -374,7 +403,11 @@ DEMO_ACCESS_REQUESTS = (
     },
     {
         "request_key": "demo-access-cid-indicators-from-hr",
-        "requester_email": "demo.hrd.investigator@samples.invalid",
+        "requester_email": "demo.hrd.investigator@securedocs.dev",
+        "requester_name": "Demo HR Investigator",
+        "requester_employee_id": "DEMO-HRD-INVESTIGATOR",
+        "requester_role": "investigation_officer",
+        "requester_department": "HRD",
         "evidence_id": "DEMO-EVD-CID-001",
         "permission_key": "evidence.view",
         "reason": (
@@ -462,6 +495,25 @@ def _stable_id(key):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"securedocs-demo:{key}"))
 
 
+def _validate_demo_password(password):
+    if not password or len(password) < 12 or len(password) > 128:
+        raise RuntimeError(
+            "DEV_DEMO_ACCOUNT_PASSWORD must be set in backend/.env "
+            "(12-128 characters)."
+        )
+    if not (
+        any(char.islower() for char in password)
+        and any(char.isupper() for char in password)
+        and any(char.isdigit() for char in password)
+        and any(not char.isalnum() for char in password)
+    ):
+        raise RuntimeError(
+            "DEV_DEMO_ACCOUNT_PASSWORD must include lowercase and uppercase "
+            "letters, a number, and a special character."
+        )
+    return password
+
+
 def _get_or_create_demo_user(
     db,
     admin_email,
@@ -470,6 +522,7 @@ def _get_or_create_demo_user(
     employee_id,
     role_slug,
     department,
+    password,
 ):
     role = (
         db.query(Role)
@@ -484,15 +537,21 @@ def _get_or_create_demo_user(
         user = User(
             email=email,
             full_name=full_name,
-            password=hash_password(secrets.token_urlsafe(32)),
+            password=hash_password(password),
             role=role_slug,
-            is_active=False,
+            is_active=True,
             employee_id=employee_id,
             created_at=datetime.now(timezone.utc),
         )
         db.add(user)
         db.flush()
-        print(f"demo account created (inactive): {email}")
+        print(f"active demo account created: {email}")
+    else:
+        if not user.is_active:
+            user.is_active = True
+            user.password = hash_password(password)
+        if not user.employee_id:
+            user.employee_id = employee_id
 
     role_assignment = (
         db.query(UserRole)
@@ -599,14 +658,77 @@ def seed_demo_data(
     admin_email,
     storage_dir=STORAGE_DIR,
     departments=None,
+    demo_password=None,
 ):
     """Create the deterministic, fictional case/evidence sample set."""
     admin_email = admin_email.strip().lower()
+    demo_password = _validate_demo_password(
+        demo_password or os.getenv("DEV_DEMO_ACCOUNT_PASSWORD", "")
+    )
     if departments is None:
         departments = {
             code: get_or_create_department(db, code, name, description)
             for code, name, description in DEPARTMENTS
         }
+
+    active_roles = (
+        db.query(Role)
+        .filter(Role.is_active.is_(True))
+        .order_by(Role.role_id)
+        .all()
+    )
+    missing_role_departments = {
+        role.slug
+        for role in active_roles
+        if role.slug not in ROLE_ACCOUNT_DEPARTMENTS
+    }
+    if missing_role_departments:
+        raise RuntimeError(
+            "No development account department configured for active roles: "
+            + ", ".join(sorted(missing_role_departments))
+        )
+
+    for role in active_roles:
+        department_code = ROLE_ACCOUNT_DEPARTMENTS[role.slug]
+        department = departments.get(department_code)
+        if not department:
+            raise RuntimeError(
+                f"Demo department not found for role {role.slug}: "
+                f"{department_code}"
+            )
+        _get_or_create_demo_user(
+            db=db,
+            admin_email=admin_email,
+            email=f"demo.role.{role.slug}@securedocs.dev",
+            full_name=f"Demo {role.name}",
+            employee_id=f"DEV-{department_code}-{role.slug.upper()}",
+            role_slug=role.slug,
+            department=department,
+            password=demo_password,
+        )
+
+    for sample in DEMO_ACCESS_REQUESTS:
+        department = departments[sample["requester_department"]]
+        _get_or_create_demo_user(
+            db=db,
+            admin_email=admin_email,
+            email=sample["requester_email"],
+            full_name=sample["requester_name"],
+            employee_id=sample["requester_employee_id"],
+            role_slug=sample["requester_role"],
+            department=department,
+            password=demo_password,
+        )
+        legacy_email = sample["requester_email"].replace(
+            "@securedocs.dev", "@samples.invalid"
+        )
+        legacy_user = (
+            db.query(User)
+            .filter(User.email == legacy_email)
+            .first()
+        )
+        if legacy_user and legacy_user.is_active:
+            legacy_user.is_active = False
 
     owners = {}
     custodians = {}
@@ -620,8 +742,15 @@ def seed_demo_data(
             )
 
         code = sample["department_code"].lower()
-        owner_email = f"demo.{code}.investigator@samples.invalid"
-        custodian_email = f"demo.custodian.{code}@samples.invalid"
+        owner_email = sample.get(
+            "owner_email",
+            f"demo.{code}.investigator@securedocs.dev",
+        )
+        custodian_email = f"demo.custodian.{code}@securedocs.dev"
+        legacy_owner_email = f"demo.{code}.investigator@samples.invalid"
+        legacy_custodian_email = (
+            f"demo.custodian.{code}@samples.invalid"
+        )
         owners[sample["case_id"]] = _get_or_create_demo_user(
             db=db,
             admin_email=admin_email,
@@ -630,6 +759,7 @@ def seed_demo_data(
             employee_id=sample["owner_employee_id"],
             role_slug=sample["owner_role"],
             department=department,
+            password=demo_password,
         )
         custodians[sample["case_id"]] = _get_or_create_demo_user(
             db=db,
@@ -639,6 +769,7 @@ def seed_demo_data(
             employee_id=sample["custodian_employee_id"],
             role_slug="evidence_custodian",
             department=department,
+            password=demo_password,
         )
 
         case = db.query(Case).filter(Case.case_id == sample["case_id"]).first()
@@ -661,8 +792,18 @@ def seed_demo_data(
                 f"Demo case identifier is already used by another department: "
                 f"{sample['case_id']}"
             )
+        elif case.created_by == legacy_owner_email:
+            case.created_by = owner_email
 
         cases_by_id[sample["case_id"]] = case
+        legacy_assignment = (
+            db.query(CaseAssignment)
+            .filter(
+                CaseAssignment.case_id == sample["case_id"],
+                CaseAssignment.user_email == legacy_owner_email,
+            )
+            .first()
+        )
         assignment = (
             db.query(CaseAssignment)
             .filter(
@@ -671,7 +812,13 @@ def seed_demo_data(
             )
             .first()
         )
-        if not assignment:
+        if legacy_assignment and not assignment:
+            legacy_assignment.user_email = owner_email
+            db.flush()
+        elif legacy_assignment and assignment:
+            db.delete(legacy_assignment)
+            db.flush()
+        elif not assignment:
             db.add(
                 CaseAssignment(
                     case_id=sample["case_id"],
@@ -679,6 +826,15 @@ def seed_demo_data(
                 )
             )
             db.flush()
+
+        for legacy_email in (legacy_owner_email, legacy_custodian_email):
+            legacy_user = (
+                db.query(User)
+                .filter(User.email == legacy_email)
+                .first()
+            )
+            if legacy_user and legacy_user.is_active:
+                legacy_user.is_active = False
 
         _ensure_demo_audit_event(
             db=db,
@@ -745,6 +901,8 @@ def seed_demo_data(
                 )
                 db.add(evidence)
                 db.flush()
+            elif evidence.uploaded_by == legacy_owner_email:
+                evidence.uploaded_by = owner_email
 
             storage_key = f"demo/{filename}"
             storage_reference = (
@@ -792,6 +950,8 @@ def seed_demo_data(
                     )
                 )
                 db.flush()
+            elif custody.current_custodian_email == legacy_custodian_email:
+                custody.current_custodian_email = custodian_email
 
             _ensure_demo_audit_event(
                 db=db,
@@ -876,6 +1036,8 @@ def seed_demo_data(
             )
             db.add(access_request)
             db.flush()
+        elif access_request.requester_email.endswith("@samples.invalid"):
+            access_request.requester_email = sample["requester_email"]
 
         approval = (
             db.query(AccessRequestApproval)
@@ -919,6 +1081,12 @@ def seed_demo_data(
 
 
 def main():
+    environment = os.getenv("APP_ENV", "development").strip().lower()
+    if environment != "development":
+        raise RuntimeError(
+            "seed_p0_dev.py is restricted to APP_ENV=development."
+        )
+
     admin_email = (
         os.getenv("DEV_SUPER_ADMIN_EMAIL", "superadmin@securedocs.dev")
         .strip()
@@ -926,6 +1094,9 @@ def main():
     )
     admin_name = os.getenv("DEV_SUPER_ADMIN_NAME", "Dev Super Admin").strip()
     admin_password = os.getenv("DEV_SUPER_ADMIN_PASSWORD", "")
+    demo_password = _validate_demo_password(
+        os.getenv("DEV_DEMO_ACCOUNT_PASSWORD", "")
+    )
 
     if len(admin_password) < 12 or len(admin_password) > 128:
         raise RuntimeError(
@@ -981,6 +1152,8 @@ def main():
             db.add(user)
             db.flush()
             print(f"super admin created: {admin_email}")
+        if not user.employee_id:
+            user.employee_id = "DEV-ADM-SUPERADMIN"
 
         assignment = (
             db.query(UserRole)
@@ -1023,6 +1196,7 @@ def main():
             db,
             admin_email,
             departments=departments,
+            demo_password=demo_password,
         )
         db.commit()
 
