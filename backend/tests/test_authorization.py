@@ -139,6 +139,31 @@ def super_headers():
     }
 
 
+def capture_otp_delivery(monkeypatch):
+    import email_verification_service
+
+    delivered = []
+
+    def capture_email(recipient, subject, html_content, text_content=None):
+        delivered.append(
+            {
+                "recipient": recipient,
+                "text": text_content or "",
+            }
+        )
+        return {"provider": "test", "status": "accepted"}
+
+    monkeypatch.setattr(email_verification_service, "send_email", capture_email)
+    return delivered
+
+
+def delivered_code(delivered):
+    assert delivered
+    match = re.search(r"\b\d{6}\b", delivered[-1]["text"])
+    assert match
+    return match.group(0)
+
+
 # ----------------------------------------------------------------------
 # /database-test lockdown
 # ----------------------------------------------------------------------
@@ -325,7 +350,8 @@ def test_profile_includes_role_details_departments_and_permissions(factory):
     assert "settings.view" in profile["permissions"]
 
 
-def test_authenticated_user_can_change_password(factory):
+def test_authenticated_user_can_change_password(factory, monkeypatch):
+    capture_otp_delivery(monkeypatch)
     user = factory.make("investigation_officer")
     previous_session = factory.headers(user)
     changed_password = "Updated-P4-Password-2026!"
@@ -363,14 +389,18 @@ def test_authenticated_user_can_change_password(factory):
         "Authorization": f"Bearer {response.json()['access_token']}"
     }
     assert client.get("/profile", headers=refreshed_session).status_code == 200
-    assert client.post(
+    invalidated_password_login = client.post(
         "/login",
         json={"email": user, "password": PASSWORD},
-    ).status_code == 401
-    assert client.post(
+    )
+    assert invalidated_password_login.status_code == 401
+    new_password_login = client.post(
         "/login",
         json={"email": user, "password": changed_password},
-    ).status_code == 200
+    )
+    assert new_password_login.status_code == 200
+    assert new_password_login.json()["challenge_required"] is True
+    assert "access_token" not in new_password_login.json()
 
     with SessionLocal() as db:
         assert db.query(AuditLog).filter(
@@ -400,9 +430,10 @@ def test_forgot_password_otp_resets_password_without_email_enumeration(
         "/auth/forgot-password",
         json={"email": user},
     )
+    unknown_email = f"unknown-{uuid4().hex[:8]}@example.com"
     unknown_response = client.post(
         "/auth/forgot-password",
-        json={"email": "not-registered@example.com"},
+        json={"email": unknown_email},
     )
     assert known_response.status_code == 200
     assert unknown_response.status_code == 200
@@ -424,7 +455,7 @@ def test_forgot_password_otp_resets_password_without_email_enumeration(
     assert client.post(
         "/login",
         json={"email": user, "password": new_password},
-    ).status_code == 200
+    ).json()["challenge_required"] is True
     assert client.post(
         "/auth/reset-password",
         json={
@@ -441,7 +472,11 @@ def test_forgot_password_otp_resets_password_without_email_enumeration(
         ).count() == 1
 
 
-def test_login_rate_limit_returns_retry_after_and_audits_lockout(factory):
+def test_login_rate_limit_returns_retry_after_and_audits_lockout(
+    factory,
+    monkeypatch,
+):
+    capture_otp_delivery(monkeypatch)
     user = factory.make("investigation_officer")
     failed = client.post(
         "/auth/login",
@@ -474,6 +509,206 @@ def test_login_rate_limit_returns_retry_after_and_audits_lockout(factory):
             AuditLog.actor_email == user,
             AuditLog.action == "AUTH_RATE_LIMITED",
         ).count() == 1
+
+
+def test_registration_requires_employee_id_and_returns_proof_to_approvers(
+    factory,
+    monkeypatch,
+):
+    delivered = capture_otp_delivery(monkeypatch)
+    invalid = client.post(
+        "/registration/submit",
+        json={
+            "full_name": "Employee Applicant",
+            "email": "employee-required@example.com",
+            "password": PASSWORD,
+            "requested_role_slug": "investigation_officer",
+            "requested_department_id": "unused",
+        },
+    )
+    assert invalid.status_code == 422
+    invalid_format = client.post(
+        "/registration/submit",
+        json={
+            "full_name": "Employee Applicant",
+            "email": "employee-invalid-id@example.com",
+            "password": PASSWORD,
+            "employee_id": "EMP 42",
+            "requested_role_slug": "investigation_officer",
+            "requested_department_id": "unused",
+        },
+    )
+    assert invalid_format.status_code == 422
+
+    with SessionLocal() as db:
+        department = db.query(Department).filter(
+            Department.code == "INV"
+        ).first()
+        assert department is not None
+        department_id = department.department_id
+
+    email = f"pytest-registration-{uuid4().hex[:8]}@test.com"
+    factory.emails.append(email)
+    submitted = client.post(
+        "/registration/submit",
+        json={
+            "full_name": "Employee Applicant",
+            "email": email,
+            "password": PASSWORD,
+            "employee_id": "EMP-42/INV",
+            "proof_reference": "HR verification ticket HR-123",
+            "requested_role_slug": "investigation_officer",
+            "requested_department_id": department_id,
+        },
+    )
+    assert submitted.status_code == 201
+    assert delivered[-1]["recipient"] == email
+
+    approver = factory.make("system_administrator")
+    pending = client.get(
+        "/registration-requests/pending",
+        headers=factory.headers(approver),
+    )
+    assert pending.status_code == 200
+    request_data = next(
+        request
+        for request in pending.json()["requests"]
+        if request["email"] == email
+    )
+    assert request_data["employee_id"] == "EMP-42/INV"
+    assert request_data["proof_reference"] == "HR verification ticket HR-123"
+
+    verified = client.post(
+        "/registration/verify-email",
+        json={"email": email, "code": delivered_code(delivered)},
+    )
+    assert verified.status_code == 200
+    approved = client.post(
+        f"/registration-requests/{request_data['request_id']}/approve",
+        headers=factory.headers(approver),
+    )
+    assert approved.status_code == 200
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.email == email).one()
+        assert user.employee_id == "EMP-42/INV"
+        assert user.is_active is True
+
+
+def test_login_requires_otp_before_issuing_access_token(factory, monkeypatch):
+    delivered = capture_otp_delivery(monkeypatch)
+    user = factory.make("investigation_officer")
+
+    challenge_response = client.post(
+        "/auth/login",
+        json={"email": user, "password": PASSWORD},
+    )
+    assert challenge_response.status_code == 200
+    challenge = challenge_response.json()
+    assert challenge["challenge_required"] is True
+    assert challenge["challenge_token"]
+    assert "access_token" not in challenge
+    assert client.get(
+        "/profile",
+        headers={
+            "Authorization": f"Bearer {challenge['challenge_token']}",
+        },
+    ).status_code == 401
+    assert delivered[-1]["recipient"] == user
+
+    code = delivered_code(delivered)
+    invalid_code = str((int(code) + 1) % 1_000_000).zfill(6)
+    invalid = client.post(
+        "/auth/login/verify-otp",
+        json={
+            "challenge_token": challenge["challenge_token"],
+            "code": invalid_code,
+        },
+    )
+    assert invalid.status_code == 400
+
+    verified = client.post(
+        "/auth/login/verify-otp",
+        json={
+            "challenge_token": challenge["challenge_token"],
+            "code": code,
+        },
+    )
+    assert verified.status_code == 200
+    assert verified.json()["access_token"]
+    assert client.get(
+        "/profile",
+        headers={"Authorization": f"Bearer {verified.json()['access_token']}"},
+    ).status_code == 200
+
+    with SessionLocal() as db:
+        actions = {
+            entry.action
+            for entry in db.query(AuditLog).filter(
+                AuditLog.actor_email == user,
+                AuditLog.action.in_(
+                    ["LOGIN_OTP_SENT", "LOGIN_OTP_FAILED", "LOGIN_OTP_VERIFIED"]
+                ),
+            )
+        }
+    assert actions == {
+        "LOGIN_OTP_SENT",
+        "LOGIN_OTP_FAILED",
+        "LOGIN_OTP_VERIFIED",
+    }
+
+
+def test_login_otp_verification_rate_limit_returns_retry_after(
+    factory,
+    monkeypatch,
+):
+    delivered = capture_otp_delivery(monkeypatch)
+    user = factory.make("investigation_officer")
+    challenge_response = client.post(
+        "/auth/login",
+        json={"email": user, "password": PASSWORD},
+    )
+    assert challenge_response.status_code == 200
+    challenge_token = challenge_response.json()["challenge_token"]
+    code = delivered_code(delivered)
+    invalid_code = str((int(code) + 1) % 1_000_000).zfill(6)
+
+    for _ in range(5):
+        failed = client.post(
+            "/auth/login/verify-otp",
+            json={
+                "challenge_token": challenge_token,
+                "code": invalid_code,
+            },
+        )
+        assert failed.status_code == 400
+
+    limited = client.post(
+        "/auth/login/verify-otp",
+        json={
+            "challenge_token": challenge_token,
+            "code": invalid_code,
+        },
+    )
+    assert limited.status_code == 429
+    assert int(limited.headers["retry-after"]) > 0
+
+
+def test_login_otp_resend_observes_cooldown(factory, monkeypatch):
+    capture_otp_delivery(monkeypatch)
+    user = factory.make("investigation_officer")
+    challenge_response = client.post(
+        "/auth/login",
+        json={"email": user, "password": PASSWORD},
+    )
+    assert challenge_response.status_code == 200
+
+    resend = client.post(
+        "/auth/login/resend-otp",
+        json={"challenge_token": challenge_response.json()["challenge_token"]},
+    )
+    assert resend.status_code == 429
+    assert int(resend.headers["retry-after"]) > 0
 
 
 def test_password_reset_otp_rate_limit_returns_429(factory):

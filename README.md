@@ -64,7 +64,7 @@ Tests use the database configured in `backend\.env`; point it only at a disposab
 
 ## Seeded departments and roles
 
-The development seed creates these departments:
+The development seed creates these 14 departments:
 
 | Code | Department |
 | --- | --- |
@@ -80,12 +80,38 @@ The development seed creates these departments:
 | ACD | Audit & Compliance |
 | DPD | Data Protection & Privacy |
 | ERVD | Evidence Review & Verification |
+| FIV | Financial Integrity & Vigilance |
+| HRD | Human Resources Investigations |
 
 Alembic seeds 18 permission-based roles: Super Administrator, System Administrator, Department Head, Investigation Officer, Senior Investigation Officer, Evidence Collection Officer, Evidence Custodian, Forensic Examiner, Digital Forensic Analyst, Cybercrime Analyst, Incident Response Officer, Prosecutor / Legal Officer, Legal Advisor, Judge / Judicial Reviewer, External Auditor, Data Protection Officer, Evidence Review Officer, and Read-Only Viewer. Role permissions are enforced by FastAPI; UI visibility is not an authorization boundary.
 
+## Fictional demo cases
+
+After applying migrations and starting the local database, run the idempotent development seed from `backend/`:
+
+```powershell
+.\.venv\Scripts\python.exe .\seed_p0_dev.py
+```
+
+In addition to the Super Administrator and department approvers, the seed creates six deterministic cases across Cybercrime Investigation, Digital Forensics, Financial Integrity & Vigilance, Legal Affairs, Audit & Compliance, and Human Resources Investigations:
+
+| Case ID | Scenario | Status |
+| --- | --- | --- |
+| `DEMO-CID-2026-001` | Phishing infrastructure review | Under Investigation |
+| `DEMO-DFD-2026-001` | Workstation artifact examination | Active |
+| `DEMO-FIV-2026-001` | Invoice anomaly / vigilance review | Open |
+| `DEMO-LAD-2026-001` | Contract disclosure review | Closed |
+| `DEMO-ACD-2026-001` | Expense control audit | Active |
+| `DEMO-HRD-2026-001` | Workplace access review | Under Investigation |
+
+Each case has two fictional TXT, CSV, or JSON evidence exhibits stored encrypted under `backend/evidence_storage/demo/`, SHA-256 hashes, retention metadata, custody assignments and audit history. The vigilance and HR examples include legal-hold evidence. Three pending cross-department evidence access requests are included for the review workflow. Seed identities use the reserved `.invalid` domain and are inactive with random, non-recoverable password hashes; they are illustrative records, not demo login accounts.
+
+Case, evidence, custody, access-request, and audit identifiers are deterministic. Re-running the seed reuses existing records and files without duplicating them or resetting user-managed statuses, grants, or credentials. If an existing sample file fails authenticated decryption or does not match its seeded hash, the seed stops with an explicit error rather than overwriting it.
+
 ## Current features
 
-- JWT authentication, account activation, registration approval, and email verification.
+- JWT authentication with email OTP required before issuing a login session, account activation, registration approval, and registration email verification.
+- Required employee ID and optional proof reference on registration requests, visible to approvers and retained on approved user accounts.
 - Settings with an authenticated user's profile, assigned roles/departments, and effective permissions; non-secret system status is limited to users with `settings.view`.
 - Authenticated password changes with current-password verification and strength requirements, plus generic-response forgotten-password resets using email OTP.
 - Department and case-scoped RBAC, assignments, and expiring, exact-scope access requests with approval and revocation.
@@ -93,7 +119,7 @@ Alembic seeds 18 permission-based roles: Super Administrator, System Administrat
 - Encrypted evidence storage, SHA-256 integrity verification, immutable version history, and audit events for integrity outcomes.
 - Permission- and scope-checked in-browser evidence previews for PDF, PNG/JPEG/WEBP/GIF, TXT, CSV, JSON, and LOG files. Preview bytes are decrypted and integrity-verified; successful previews are recorded in the audit log.
 - A dynamically scoped in-app notifications feed for registration approvals, assigned access reviews, retention deadlines, and recent access decisions or grant revocations.
-- Authentication throttling uses sliding windows: login 5/email and 30/IP per 15 minutes; registration submission 3/email and 20/IP per hour; email verification 5/email and 30/IP per 15 minutes; OTP resend 5/email and 20/IP per hour; password-reset requests 3/email and 20/IP per hour; reset-code attempts 5/email and 30/IP per 15 minutes. Lockouts return HTTP 429 with `Retry-After` and are recorded in Audit Logs.
+- Authentication throttling uses sliding windows: login 5/email and 30/IP per 15 minutes; login OTP sends/resends 5/email and 20/IP per hour (also subject to the 60-second OTP resend cooldown); login OTP verification 5/email and 30/IP per 15 minutes; registration submission 3/email and 20/IP per hour; email verification 5/email and 30/IP per 15 minutes; registration OTP resend 5/email and 20/IP per hour; password-reset requests 3/email and 20/IP per hour; reset-code attempts 5/email and 30/IP per 15 minutes. Lockouts return HTTP 429 with `Retry-After` and are recorded in Audit Logs.
 - Server-validated token versions support `POST /auth/logout`, `POST /auth/revoke-sessions`, password-change session rotation, and immediate revocation of previous sessions after password reset. Explicit logout records the current session event; sign-out-all-devices requires signing in again.
 - Evidence retention dates and legal holds, with backend enforcement against new versions while either control is active.
 - Retention-expired evidence archiving and disposal for users with `evidence.manage_retention` and matching evidence/case scope. Both actions require no active legal hold and an expired retention date. Archiving retains stored content; disposal removes the original and version files while preserving evidence, version, and audit metadata.
@@ -103,4 +129,4 @@ Alembic seeds 18 permission-based roles: Super Administrator, System Administrat
 
 Evidence hashes are calculated over plaintext consistently at upload and checked after decryption. Retention, legal-hold, case lifecycle, and disposal controls are enforced by the application API as well as reflected in the UI; they do not replace database backups or operational retention policy. The OTP mail flow requires a configured email provider and an `EMAIL_OTP_SECRET` of at least 32 bytes.
 
-The P5-B Alembic migration `20261214_auth_security` adds `users.token_version` (existing accounts start at version 0) and the indexed `auth_rate_limit_events` table, which stores keyed hashes rather than raw email/IP rate-limit identifiers. Apply it with `alembic upgrade head`; existing version-0 JWTs remain valid until a password change/reset or explicit session revocation. Authenticated entry points are `POST /auth/login`, `/auth/logout`, and `/auth/revoke-sessions`; existing `/login`, `/registration/verify-email`, and `/registration/resend-code` routes remain supported, with `/auth/verify-email` and `/auth/resend-otp` aliases.
+The P5-B Alembic migration `20261214_auth_security` adds `users.token_version` (existing accounts start at version 0) and the indexed `auth_rate_limit_events` table, which stores keyed hashes rather than raw email/IP rate-limit identifiers. The additive `20261214_employee_login_otp` migration adds nullable `employee_id` columns to existing user and registration records, adds optional `registration_requests.proof_reference`, and expands the OTP-purpose constraint to include login challenges. Apply migrations with `alembic upgrade head`; existing rows remain compatible, and existing version-0 JWTs remain valid until a password change/reset or explicit session revocation. `POST /auth/login` and the existing `/login` alias now return only a short-lived OTP challenge; `POST /auth/login/verify-otp` issues the session token after verification, and `POST /auth/login/resend-otp` supports cooldown-limited resends. Authenticated entry points remain `POST /auth/logout` and `POST /auth/revoke-sessions`; existing `/registration/verify-email` and `/registration/resend-code` routes remain supported, with `/auth/verify-email` and `/auth/resend-otp` aliases.

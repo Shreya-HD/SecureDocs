@@ -10,6 +10,8 @@ import {
   Building2,
   ShieldCheck,
   AlertCircle,
+  Fingerprint,
+  FileCheck2,
 } from "lucide-react";
 
 function RegistrationApprovals() {
@@ -226,6 +228,26 @@ function RegistrationApprovals() {
               </div>
 
               <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3">
+                  <Fingerprint className="mt-0.5 text-indigo-600" size={19} />
+                  <div>
+                    <p className="text-xs text-slate-500">Employee ID</p>
+                    <p className="text-sm font-semibold text-slate-800 break-all">
+                      {request.employee_id || "Not provided"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3">
+                  <FileCheck2 className="mt-0.5 text-sky-600" size={19} />
+                  <div>
+                    <p className="text-xs text-slate-500">Proof Reference</p>
+                    <p className="text-sm font-semibold text-slate-800 whitespace-pre-wrap break-words">
+                      {request.proof_reference || "Not provided"}
+                    </p>
+                  </div>
+                </div>
+
                 <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3">
                   <ShieldCheck className="mt-0.5 text-violet-600" size={19} />
                   <div>

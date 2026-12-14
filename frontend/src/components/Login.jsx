@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import api from "../api";
 import {
   ShieldCheck,
@@ -21,11 +21,28 @@ function Login({ onLogin, onRegister, sessionMessage = "" }) {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [success, setSuccess] = useState("");
+  const [loginOtpStep, setLoginOtpStep] = useState(false);
+  const [loginChallengeToken, setLoginChallengeToken] = useState("");
+  const [loginOtp, setLoginOtp] = useState("");
+  const [loginResendSeconds, setLoginResendSeconds] = useState(60);
+  const [resendingLoginOtp, setResendingLoginOtp] = useState(false);
+
+  useEffect(() => {
+    if (!loginOtpStep || loginResendSeconds <= 0) return undefined;
+
+    const timer = setTimeout(() => {
+      setLoginResendSeconds((previous) => Math.max(0, previous - 1));
+    }, 1000);
+
+    return () => clearTimeout(timer);
+  }, [loginOtpStep, loginResendSeconds]);
 
   async function handleLogin(e) {
     e.preventDefault();
     setError("");
+    setSuccess("");
     setLoading(true);
+    localStorage.removeItem("access_token");
 
     try {
       const response = await api.post("/auth/login", {
@@ -33,17 +50,13 @@ function Login({ onLogin, onRegister, sessionMessage = "" }) {
         password,
       });
 
-      localStorage.setItem(
-        "access_token",
-        response.data.access_token
-      );
-
-      const profileResponse = await api.get("/profile");
-
-      onLogin(profileResponse.data.user);
+      setLoginChallengeToken(response.data.challenge_token);
+      setLoginOtp("");
+      setLoginResendSeconds(response.data.resend_after_seconds || 60);
+      setLoginOtpStep(true);
+      setPassword("");
+      setSuccess(response.data.message || "Enter the sign-in code sent to your email.");
     } catch (err) {
-      localStorage.removeItem("access_token");
-
       setError(
         err.response?.data?.detail ||
           "Unable to connect to the server."
@@ -51,6 +64,66 @@ function Login({ onLogin, onRegister, sessionMessage = "" }) {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleVerifyLoginOtp(event) {
+    event.preventDefault();
+    setError("");
+    setSuccess("");
+    setLoading(true);
+
+    try {
+      const response = await api.post("/auth/login/verify-otp", {
+        challenge_token: loginChallengeToken,
+        code: loginOtp,
+      });
+
+      localStorage.setItem("access_token", response.data.access_token);
+      const profileResponse = await api.get("/profile");
+      onLogin(profileResponse.data.user);
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+          "Unable to verify the sign-in code. Please try again."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendLoginOtp() {
+    setError("");
+    setSuccess("");
+    setResendingLoginOtp(true);
+    try {
+      const response = await api.post("/auth/login/resend-otp", {
+        challenge_token: loginChallengeToken,
+      });
+      setLoginChallengeToken(response.data.challenge_token);
+      setLoginOtp("");
+      setLoginResendSeconds(response.data.resend_after_seconds || 60);
+      setSuccess(response.data.message || "A new sign-in code has been sent.");
+    } catch (err) {
+      const retryAfter = Number(err.response?.headers?.["retry-after"]);
+      if (err.response?.status === 429 && Number.isFinite(retryAfter)) {
+        setLoginResendSeconds(retryAfter);
+      }
+      setError(
+        err.response?.data?.detail ||
+          "Unable to resend the sign-in code. Please try again."
+      );
+    } finally {
+      setResendingLoginOtp(false);
+    }
+  }
+
+  function returnToPasswordEntry() {
+    setLoginOtpStep(false);
+    setLoginChallengeToken("");
+    setLoginOtp("");
+    setLoginResendSeconds(60);
+    setError("");
+    setSuccess("");
   }
 
   async function handleForgotPassword(event) {
@@ -184,13 +257,19 @@ function Login({ onLogin, onRegister, sessionMessage = "" }) {
             </div>
 
             <h2 className="text-3xl font-bold text-[#354B61] mt-6">
-              {forgotMode ? "Reset your password" : "Welcome back"}
+              {forgotMode
+                ? "Reset your password"
+                : loginOtpStep
+                  ? "Verify your email"
+                  : "Welcome back"}
             </h2>
 
             <p className="text-[#8493A1] text-sm mt-2">
               {forgotMode
                 ? "Request a one-time code, then choose a new password."
-                : "Sign in to access your SecureDocs workspace."}
+                : loginOtpStep
+                  ? `Enter the six-digit sign-in code sent to ${email}.`
+                  : "Sign in to access your SecureDocs workspace."}
             </p>
           </div>
 
@@ -320,6 +399,70 @@ function Login({ onLogin, onRegister, sessionMessage = "" }) {
             >
               Back to sign in
             </button>
+            </form>
+          ) : loginOtpStep ? (
+            <form onSubmit={handleVerifyLoginOtp} className="space-y-5">
+              <div>
+                <label className="text-sm font-medium text-[#536779] block mb-2">
+                  Six-digit sign-in code
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={loginOtp}
+                  onChange={(event) =>
+                    setLoginOtp(event.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  placeholder="000000"
+                  className="w-full bg-[#F7F9FC] border border-[#DFE7EF] rounded-xl py-4 px-4 text-center text-2xl tracking-[0.5em] font-bold text-[#40566A] outline-none focus:border-[#8CB6C6]"
+                />
+              </div>
+
+              {error && (
+                <div className="bg-[#FCECEC] border border-[#F3D0D0] text-[#B75D5D] text-sm rounded-xl p-3">
+                  {error}
+                </div>
+              )}
+              {success && (
+                <div className="bg-[#EAF4F0] border border-[#CBE5D8] text-[#548675] text-sm rounded-xl p-3">
+                  {success}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading || loginOtp.length !== 6}
+                className="w-full bg-[#789EAE] hover:bg-[#668D9E] disabled:opacity-50 text-white rounded-xl py-3.5 font-semibold flex items-center justify-center gap-2 transition shadow-sm"
+              >
+                {loading ? "Verifying..." : "Verify and Sign In"}
+                {!loading && <ArrowRight size={18} />}
+              </button>
+
+              {loginResendSeconds > 0 ? (
+                <p className="text-center text-sm text-[#8998A5]">
+                  Resend available in {loginResendSeconds}s
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleResendLoginOtp}
+                  disabled={resendingLoginOtp}
+                  className="w-full text-[#628E9F] font-semibold text-sm hover:text-[#456F81] disabled:opacity-50"
+                >
+                  {resendingLoginOtp ? "Sending..." : "Resend sign-in code"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={returnToPasswordEntry}
+                className="w-full text-[#628E9F] font-semibold text-sm hover:text-[#456F81]"
+              >
+                Back to sign in
+              </button>
             </form>
           ) : (
           <form onSubmit={handleLogin} className="space-y-5">

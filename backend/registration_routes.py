@@ -1,9 +1,10 @@
 
 from datetime import datetime, timezone
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -54,8 +55,34 @@ class RegistrationSubmission(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    employee_id: str = Field(min_length=2, max_length=64)
+    proof_reference: str | None = Field(default=None, max_length=500)
     requested_role_slug: str = Field(min_length=2, max_length=80)
     requested_department_id: str = Field(min_length=1, max_length=36)
+
+    @field_validator("employee_id")
+    @classmethod
+    def validate_employee_id(cls, value: str) -> str:
+        normalized = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,63}", normalized):
+            raise ValueError(
+                "Employee ID must be 2–64 characters using letters, numbers, "
+                "periods, underscores, slashes, or hyphens."
+            )
+        return normalized
+
+    @field_validator("proof_reference")
+    @classmethod
+    def normalize_proof_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if any(
+            ord(character) < 32 and character not in "\t\r\n"
+            for character in normalized
+        ):
+            raise ValueError("Proof reference contains unsupported characters.")
+        return normalized or None
 
 
 class RegistrationRejection(BaseModel):
@@ -178,6 +205,7 @@ def submit_registration(
 ):
 
     email = str(payload.email).strip().lower()
+    employee_id = payload.employee_id
     consume_auth_attempt(
         db,
         operation="registration_submit",
@@ -256,6 +284,7 @@ def submit_registration(
         existing_user.password = hash_password(payload.password)
         existing_user.role = "pending"
         existing_user.is_active = False
+        existing_user.employee_id = employee_id
 
         new_user = existing_user
 
@@ -267,6 +296,7 @@ def submit_registration(
             password=hash_password(payload.password),
             role="pending",
             is_active=False,
+            employee_id=employee_id,
             created_at=datetime.now(timezone.utc),
         )
 
@@ -274,6 +304,8 @@ def submit_registration(
 
     registration = RegistrationRequest(
         user_email=email,
+        employee_id=employee_id,
+        proof_reference=payload.proof_reference,
         requested_role_id=role.role_id,
         requested_department_id=department.department_id,
         status="pending",
@@ -571,6 +603,8 @@ def get_pending_registrations(
                 "request_id": registration.request_id,
                 "full_name": user.full_name,
                 "email": user.email,
+                "employee_id": registration.employee_id,
+                "proof_reference": registration.proof_reference,
                 "requested_role": {
                     "slug": role.slug,
                     "name": role.name,
@@ -719,6 +753,7 @@ def approve_registration(
 
     # Maintain legacy role compatibility.
     user.role = LEGACY_ROLE_MAP.get(role.slug, role.slug)
+    user.employee_id = registration.employee_id
     user.is_active = True
 
     registration.status = "approved"

@@ -40,6 +40,7 @@ class User(Base):
 
     is_active = Column(Boolean, nullable=False, default=True)
     token_version = Column(Integer, nullable=False, default=0)
+    employee_id = Column(String(64), nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),

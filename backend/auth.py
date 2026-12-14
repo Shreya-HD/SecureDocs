@@ -29,11 +29,16 @@ def verify_password(password: str, hashed_password: str) -> bool:
 
 
 # Generate JWT access token
-def create_access_token(data: dict):
+def create_access_token(
+    data: dict,
+    expires_delta: timedelta | None = None,
+):
     payload = data.copy()
 
-    expire = datetime.now(timezone.utc) + timedelta(
-        minutes=ACCESS_TOKEN_EXPIRE_MINUTES
+    expire = datetime.now(timezone.utc) + (
+        expires_delta
+        if expires_delta is not None
+        else timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
 
     payload.update({"exp": expire})

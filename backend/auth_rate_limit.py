@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, text
 from sqlalchemy.orm import Session
 
 from auth import SECRET_KEY
-from db_models import AuditLog, AuthRateLimitEvent
+from db_models import AuditLog, AuthRateLimitEvent, User
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,14 @@ RATE_LIMITS = {
     "otp_resend": {
         "email": RateLimit(5, 60 * 60),
         "ip": RateLimit(20, 60 * 60),
+    },
+    "login_otp_send": {
+        "email": RateLimit(5, 60 * 60),
+        "ip": RateLimit(20, 60 * 60),
+    },
+    "login_otp_verify": {
+        "email": RateLimit(5, 15 * 60),
+        "ip": RateLimit(30, 15 * 60),
     },
     "password_reset_request": {
         "email": RateLimit(3, 60 * 60),
@@ -123,7 +131,13 @@ def _write_lockout_audit(
     )
     db.add(
         AuditLog(
-            actor_email=email,
+            actor_email=(
+                db.query(User.email)
+                .filter(User.email == email)
+                .scalar()
+                if email
+                else None
+            ),
             action="AUTH_RATE_LIMITED",
             details=(
                 f"Authentication rate limit triggered for {operation} "

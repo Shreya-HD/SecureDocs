@@ -1,21 +1,13 @@
 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, HTTPException, Depends, Request
-from pydantic import BaseModel, EmailStr
 
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from database import get_db, engine, PGDATABASE
-from db_models import User
 from rbac_models import Department, Role, UserDepartment, UserRole
 from rbac_service import get_user_permission_keys, user_has_role_permission
-
-from auth import (
-    verify_password,
-    create_access_token
-)
-from auth_rate_limit import consume_auth_attempt, clear_auth_attempts
 
 from dependencies import get_current_user, require_roles
 
@@ -34,7 +26,7 @@ from user_management_routes import router as user_management_router
 from audit_routes import router as audit_router
 from custody_routes import router as custody_router
 from settings_routes import router as settings_router
-from auth_routes import router as auth_router
+from auth_routes import LoginRequest, router as auth_router, start_login
 from notifications_routes import router as notifications_router
 
 
@@ -84,14 +76,6 @@ app.include_router(notifications_router)
 
 
 # ==========================================================
-# REQUEST MODELS
-# ==========================================================
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
-
-
 # ==========================================================
 # HOME AND HEALTH CHECK
 # ==========================================================
@@ -155,64 +139,17 @@ def database_test(
 # ==========================================================
 
 @app.post("/login")
-@app.post("/auth/login", include_in_schema=False)
 def login_user(
     user: LoginRequest,
     request: Request,
     db: Session = Depends(get_db)
 ):
-
-    email = str(user.email).strip().lower()
-    ip_address = request.client.host if request.client else None
-    consume_auth_attempt(
-        db,
-        operation="login",
-        email=email,
-        ip_address=ip_address,
+    return start_login(
+        email=str(user.email),
+        password=user.password,
+        request=request,
+        db=db,
     )
-
-    existing_user = db.query(User).filter(
-        User.email == email
-    ).first()
-
-    if not existing_user:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid email or password"
-        )
-
-    if not existing_user.is_active:
-        raise HTTPException(
-            status_code=403,
-            detail="Account is inactive"
-        )
-
-    if not verify_password(
-        user.password,
-        existing_user.password
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid email or password"
-        )
-
-    clear_auth_attempts(
-        db,
-        operation="login",
-        email=email,
-        ip_address=ip_address,
-    )
-    access_token = create_access_token({
-        "sub": email,
-        "token_version": existing_user.token_version,
-    })
-
-    return {
-        "message": "Login successful",
-        "access_token": access_token,
-        "token_type": "bearer",
-        "role": existing_user.role
-    }
 
 
 # ==========================================================

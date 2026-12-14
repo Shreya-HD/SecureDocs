@@ -380,6 +380,9 @@ class RegistrationRequest(Base):
         nullable=False,
     )
 
+    employee_id = Column(String(64), nullable=True)
+    proof_reference = Column(String(500), nullable=True)
+
     requested_role_id = Column(
         Integer,
         ForeignKey("roles.role_id", ondelete="RESTRICT"),
@@ -431,7 +434,7 @@ class EmailVerificationCode(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('registration', 'password_reset')",
+            "purpose IN ('registration', 'password_reset', 'login')",
             name="ck_email_verification_purpose",
         ),
         CheckConstraint(

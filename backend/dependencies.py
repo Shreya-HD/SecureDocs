@@ -59,6 +59,12 @@ def get_current_user(
             detail="Invalid or expired token"
         )
 
+    if token_data.get("token_type", "access") != "access":
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token"
+        )
+
     email = token_data.get("sub")
 
     if not email:

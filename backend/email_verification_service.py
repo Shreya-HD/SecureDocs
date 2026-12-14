@@ -21,6 +21,7 @@ OTP_RESEND_COOLDOWN_SECONDS = 60
 ALLOWED_PURPOSES = {
     "registration",
     "password_reset",
+    "login",
 }
 
 

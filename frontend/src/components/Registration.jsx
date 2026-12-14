@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   AlertCircle,
   RefreshCw,
+  Fingerprint,
+  FileCheck2,
 } from "lucide-react";
 
 function MessageBox({ children, type = "error" }) {
@@ -39,6 +41,8 @@ function Registration({ onBackToLogin }) {
   const [form, setForm] = useState({
     full_name: "",
     email: "",
+    employee_id: "",
+    proof_reference: "",
     password: "",
     confirmPassword: "",
     requested_role_slug: "",
@@ -125,6 +129,8 @@ function Registration({ onBackToLogin }) {
       const response = await api.post("/registration/submit", {
         full_name: form.full_name.trim(),
         email,
+        employee_id: form.employee_id.trim(),
+        proof_reference: form.proof_reference.trim() || null,
         password: form.password,
         requested_role_slug: form.requested_role_slug,
         requested_department_id: form.requested_department_id,
@@ -149,6 +155,8 @@ function Registration({ onBackToLogin }) {
       setForm({
         full_name: "",
         email: "",
+        employee_id: "",
+        proof_reference: "",
         password: "",
         confirmPassword: "",
         requested_role_slug: "",
@@ -370,6 +378,51 @@ function Registration({ onBackToLogin }) {
                     onChange={handleChange}
                     placeholder="Enter your email"
                     className={inputClass}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className={labelClass}>Employee ID</label>
+                <div className="relative">
+                  <Fingerprint
+                    size={18}
+                    className="absolute left-4 top-1/2 -translate-y-1/2 text-[#91A5B5]"
+                  />
+                  <input
+                    type="text"
+                    name="employee_id"
+                    required
+                    minLength={2}
+                    maxLength={64}
+                    value={form.employee_id}
+                    onChange={handleChange}
+                    placeholder="Enter your employee ID"
+                    className={inputClass}
+                  />
+                </div>
+                <p className="mt-1 text-xs text-[#91A0AC]">
+                  Use 2-64 letters, numbers, periods, underscores, slashes, or hyphens.
+                </p>
+              </div>
+
+              <div>
+                <label className={labelClass}>
+                  Proof Reference <span className="font-normal text-slate-400">(optional)</span>
+                </label>
+                <div className="relative">
+                  <FileCheck2
+                    size={18}
+                    className="absolute left-4 top-4 text-[#91A5B5]"
+                  />
+                  <textarea
+                    name="proof_reference"
+                    maxLength={500}
+                    value={form.proof_reference}
+                    onChange={handleChange}
+                    placeholder="Add a document reference or short verification note"
+                    rows={2}
+                    className={`${inputClass} resize-y`}
                   />
                 </div>
               </div>
