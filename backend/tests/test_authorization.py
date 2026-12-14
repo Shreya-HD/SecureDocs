@@ -658,6 +658,128 @@ def test_login_requires_otp_before_issuing_access_token(factory, monkeypatch):
     }
 
 
+def test_registration_login_and_password_reset_use_mocked_smtp(
+    factory, monkeypatch
+):
+    import email_service
+
+    messages = []
+
+    class SMTPRecorder:
+        def __init__(self, host, port, timeout, context=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def ehlo(self):
+            return None
+
+        def starttls(self, context=None):
+            return None
+
+        def login(self, username, password):
+            return None
+
+        def send_message(self, message):
+            messages.append(message)
+            return {}
+
+    monkeypatch.setattr(email_service.smtplib, "SMTP", SMTPRecorder)
+    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USERNAME", "pytest-user")
+    monkeypatch.setenv("SMTP_PASSWORD", "pytest-secret")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "no-reply@example.invalid")
+    monkeypatch.setenv("SMTP_USE_TLS", "true")
+    monkeypatch.setenv("SMTP_USE_SSL", "false")
+    monkeypatch.setenv("EMAIL_OTP_SECRET", "pytest-otp-secret-" + "x" * 40)
+
+    def last_code():
+        body = messages[-1].get_body(
+            preferencelist=("plain",)
+        ).get_content()
+        match = re.search(r"\b\d{6}\b", body)
+        assert match
+        return match.group(0)
+
+    with SessionLocal() as db:
+        department_id = (
+            db.query(Department)
+            .filter(Department.code == "INV")
+            .one()
+            .department_id
+        )
+
+    applicant_email = f"pytest-smtp-registration-{uuid4().hex}@test.com"
+    factory.emails.append(applicant_email)
+    submitted = client.post(
+        "/registration/submit",
+        json={
+            "full_name": "SMTP Applicant",
+            "email": applicant_email,
+            "employee_id": f"EMP-{uuid4().hex[:8]}",
+            "password": PASSWORD,
+            "requested_role_slug": "investigation_officer",
+            "requested_department_id": department_id,
+        },
+    )
+    assert submitted.status_code == 201
+    assert messages[-1]["To"] == applicant_email
+    registration_code = last_code()
+    invalid_registration_code = str(
+        (int(registration_code) + 1) % 1_000_000
+    ).zfill(6)
+    assert client.post(
+        "/registration/verify-email",
+        json={
+            "email": applicant_email,
+            "code": invalid_registration_code,
+        },
+    ).status_code == 400
+    assert client.post(
+        "/registration/verify-email",
+        json={"email": applicant_email, "code": registration_code},
+    ).status_code == 200
+
+    user_email = factory.make("investigation_officer")
+    login_challenge = client.post(
+        "/auth/login",
+        json={"email": user_email, "password": PASSWORD},
+    )
+    assert login_challenge.status_code == 200
+    assert messages[-1]["To"] == user_email
+    login_verified = client.post(
+        "/auth/login/verify-otp",
+        json={
+            "challenge_token": login_challenge.json()["challenge_token"],
+            "code": last_code(),
+        },
+    )
+    assert login_verified.status_code == 200
+
+    reset_requested = client.post(
+        "/auth/forgot-password",
+        json={"email": user_email},
+    )
+    assert reset_requested.status_code == 200
+    assert messages[-1]["To"] == user_email
+    reset = client.post(
+        "/auth/reset-password",
+        json={
+            "email": user_email,
+            "code": last_code(),
+            "new_password": "SMTP-Reset-Password-2026!",
+        },
+    )
+    assert reset.status_code == 200
+
+
 def test_login_otp_verification_rate_limit_returns_retry_after(
     factory,
     monkeypatch,

@@ -138,7 +138,9 @@ function Registration({ onBackToLogin }) {
 
       setVerificationEmail(response.data.email || email);
       setOtp("");
-      setResendSeconds(60);
+      setResendSeconds(
+        response.data.verification?.resend_after_seconds || 60
+      );
       setStage("verification");
 
       if (response.data.email_delivery === "failed") {
@@ -222,7 +224,9 @@ function Registration({ onBackToLogin }) {
           "If your registration is eligible, a new verification code will be sent."
       );
 
-      setResendSeconds(60);
+      setResendSeconds(
+        response.data.verification?.resend_after_seconds || 60
+      );
       setOtp("");
     } catch (err) {
       setError(
@@ -231,7 +235,10 @@ function Registration({ onBackToLogin }) {
       );
 
       if (err.response?.status === 429) {
-        setResendSeconds(60);
+        const retryAfter = Number(err.response.headers?.["retry-after"]);
+        setResendSeconds(
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60
+        );
       }
     } finally {
       setResending(false);
