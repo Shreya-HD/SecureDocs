@@ -8,6 +8,8 @@ from sqlalchemy import text
 
 from database import get_db, engine, PGDATABASE
 from db_models import User
+from rbac_models import Department, UserDepartment
+from rbac_service import get_user_permission_keys, user_has_role_permission
 
 from auth import (
     verify_password,
@@ -106,7 +108,23 @@ def health_check():
 # ==========================================================
 
 @app.get("/database-test")
-def database_test():
+def database_test(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # P1 hardening: diagnostics are staff-only. Requires the seeded
+    # security.manage permission (Super Administrator / System
+    # Administrator); unauthenticated callers get 401, other
+    # authenticated users get 403.
+    if not user_has_role_permission(
+        db,
+        current_user["email"],
+        "security.manage",
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to run database diagnostics."
+        )
 
     try:
         with engine.connect() as connection:
@@ -180,12 +198,48 @@ def login_user(
 
 @app.get("/profile")
 def get_profile(
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
 ):
+    # P1: include effective RBAC permissions and department memberships
+    # so the frontend can render permission-aware navigation. Backend
+    # routes still enforce every permission server-side.
+    user_email = current_user["email"]
+
+    department_rows = (
+        db.query(
+            Department.department_id,
+            Department.name,
+            Department.code,
+            UserDepartment.is_primary,
+        )
+        .join(
+            UserDepartment,
+            UserDepartment.department_id == Department.department_id,
+        )
+        .filter(
+            UserDepartment.user_email == user_email,
+            Department.is_active.is_(True),
+        )
+        .order_by(Department.name)
+        .all()
+    )
+
+    profile_user = dict(current_user)
+    profile_user["permissions"] = get_user_permission_keys(db, user_email)
+    profile_user["departments"] = [
+        {
+            "department_id": row.department_id,
+            "name": row.name,
+            "code": row.code,
+            "is_primary": row.is_primary,
+        }
+        for row in department_rows
+    ]
 
     return {
         "message": "Authentication successful",
-        "user": current_user
+        "user": profile_user
     }
 
 

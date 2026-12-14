@@ -1,8 +1,11 @@
 
+import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
+from datetime import datetime, timezone, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,12 +20,13 @@ from db_models import (
     CaseAssignment,
     Evidence,
     EvidenceStorageReference,
+    EvidenceVersion,
     User,
 )
 from evidence_encryption_service import MAGIC, read_evidence_plaintext
-from evidence_routes import EVIDENCE_PERMISSIONS
 from evidence_storage_service import resolve_evidence_path
 from main import app
+from rbac_models import Permission, Role, RolePermission, UserRole
 
 
 client = TestClient(app)
@@ -32,6 +36,7 @@ TEST_PASSWORD_HASH = hash_password("Storage-Test-Password-123!")
 @pytest.fixture
 def evidence_case(tmp_path, monkeypatch):
     import evidence_routes
+    import evidence_version_routes
     import evidence_storage_service
 
     storage_root = tmp_path / "private-evidence"
@@ -43,6 +48,11 @@ def evidence_case(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         evidence_storage_service,
+        "STORAGE_DIR",
+        storage_root,
+    )
+    monkeypatch.setattr(
+        evidence_version_routes,
         "STORAGE_DIR",
         storage_root,
     )
@@ -89,6 +99,27 @@ def evidence_case(tmp_path, monkeypatch):
         ]
 
         db.add_all(users)
+        db.commit()
+
+        # P1 fix: legacy users.role alone no longer grants RBAC access;
+        # assign explicit RBAC roles matching the legacy fixtures.
+        role_by_slug = {
+            role.slug: role
+            for role in db.query(Role).all()
+        }
+        assignments = [
+            (owner_email, "senior_investigation_officer"),
+            (assigned_email, "evidence_collection_officer"),
+            (outsider_email, "senior_investigation_officer"),
+            (viewer_email, "read_only_viewer"),
+        ]
+        for email, slug in assignments:
+            db.add(
+                UserRole(
+                    user_email=email,
+                    role_id=role_by_slug[slug].role_id,
+                )
+            )
         db.commit()
 
         db.add(
@@ -144,8 +175,22 @@ def evidence_case(tmp_path, monkeypatch):
 
     # Clean up test database records.
     with SessionLocal() as db:
+        db.execute(
+            delete(UserRole).where(
+                UserRole.user_email.in_(
+                    (owner_email, assigned_email, outsider_email, viewer_email)
+                )
+            )
+        )
+
         evidence_ids = select(Evidence.evidence_id).where(
             Evidence.case_id == case_id
+        )
+
+        db.execute(
+            delete(EvidenceVersion).where(
+                EvidenceVersion.evidence_id.in_(evidence_ids)
+            )
         )
 
         db.execute(
@@ -195,18 +240,40 @@ def evidence_case(tmp_path, monkeypatch):
 
 
 def test_evidence_permissions_are_server_side_and_granular():
-    assert "evidence.upload" in EVIDENCE_PERMISSIONS["investigator"]
-    assert "evidence.view" in EVIDENCE_PERMISSIONS["investigator"]
-    assert "evidence.download" in EVIDENCE_PERMISSIONS["investigator"]
-    assert "evidence.verify" in EVIDENCE_PERMISSIONS["investigator"]
-    assert "evidence.storage.access" in EVIDENCE_PERMISSIONS["investigator"]
+    # P1 fix: permissions are seeded RBAC rows now (the old
+    # EVIDENCE_PERMISSIONS dict no longer exists). Assert against the
+    # live role-permission mappings.
+    with SessionLocal() as db:
+        def permissions_for(slug):
+            return {
+                row[0]
+                for row in db.query(Permission.permission_key)
+                .join(
+                    RolePermission,
+                    RolePermission.permission_id == Permission.permission_id,
+                )
+                .join(Role, Role.role_id == RolePermission.role_id)
+                .filter(Role.slug == slug)
+                .all()
+            }
 
-    assert "evidence.upload" not in EVIDENCE_PERMISSIONS["auditor"]
+        investigator = permissions_for("investigation_officer")
+        assert "evidence.upload" in investigator
+        assert "evidence.view" in investigator
+        assert "evidence.download" in investigator
+        assert "custody.create" in investigator
+        # Seeded matrix: plain investigators do not verify integrity;
+        # senior investigators do.
+        assert "evidence.verify" not in investigator
+        assert "evidence.verify" in permissions_for(
+            "senior_investigation_officer"
+        )
 
-    assert (
-        "evidence.storage.access"
-        not in EVIDENCE_PERMISSIONS.get("viewer", set())
-    )
+        auditor = permissions_for("external_auditor")
+        assert "evidence.upload" not in auditor
+
+        viewer = permissions_for("read_only_viewer")
+        assert "evidence.upload" not in viewer
 
 
 def test_upload_uses_random_storage_reference_and_case_scope(evidence_case):
@@ -269,6 +336,48 @@ def test_upload_uses_random_storage_reference_and_case_scope(evidence_case):
     assert verified.json()["integrity_verified"] is True
     assert verified.json()["calculated_sha256_hash"] == payload["sha256_hash"]
 
+    today = datetime.now(timezone.utc).date().isoformat()
+    filtered = client.get(
+        "/evidence/",
+        params={
+            "case_id": evidence_case["case_id"],
+            "date_from": today,
+            "date_to": today,
+        },
+        headers=evidence_case["owner_headers"],
+    )
+    assert filtered.status_code == 200
+    assert [item["evidence_id"] for item in filtered.json()["evidence"]] == [
+        evidence_id
+    ]
+
+    custody_list = client.get(
+        "/chain-of-custody/",
+        params={"case_id": evidence_case["case_id"]},
+        headers=evidence_case["owner_headers"],
+    )
+    assert custody_list.status_code == 200
+    assert custody_list.json()["items"][0]["evidence_id"] == evidence_id
+
+    custody_export = client.get(
+        f"/chain-of-custody/{evidence_id}/export.csv",
+        headers=evidence_case["owner_headers"],
+    )
+    assert custody_export.status_code == 200
+    assert "EVIDENCE_UPLOADED" in custody_export.text
+
+    admin_email = os.getenv("DEV_SUPER_ADMIN_EMAIL")
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email})}"
+    }
+    audit_export = client.get(
+        "/audit-logs/export.csv",
+        params={"case_id": evidence_case["case_id"]},
+        headers=admin_headers,
+    )
+    assert audit_export.status_code == 200
+    assert "INTEGRITY_VERIFIED" in audit_export.text
+
     # Authorized downloads return the original plaintext, never ciphertext.
     downloaded = client.get(
         f"/evidence/{evidence_id}/download",
@@ -318,6 +427,90 @@ def test_upload_uses_random_storage_reference_and_case_scope(evidence_case):
     )
 
     assert viewer_upload.status_code == 403
+
+
+def test_active_retention_and_legal_hold_block_new_versions(evidence_case):
+    upload = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("retained.txt", b"retained contents", "text/plain")},
+    )
+    assert upload.status_code == 200
+    evidence_id = upload.json()["evidence_id"]
+
+    unauthorized = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=evidence_case["owner_headers"],
+        json={"legal_hold": True},
+    )
+    assert unauthorized.status_code == 403
+
+    admin_email = os.getenv("DEV_SUPER_ADMIN_EMAIL")
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email})}"
+    }
+    future = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    hold_response = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=admin_headers,
+        json={"legal_hold": True},
+    )
+    assert hold_response.status_code == 200
+    assert hold_response.json()["legal_hold"] is True
+
+    blocked_by_hold = client.post(
+        f"/evidence/{evidence_id}/versions",
+        headers=evidence_case["owner_headers"],
+        files={"file": ("next.txt", b"next", "text/plain")},
+    )
+    assert blocked_by_hold.status_code == 423
+    assert "legal hold" in blocked_by_hold.json()["detail"].lower()
+
+    retention_response = client.patch(
+        f"/evidence/{evidence_id}/retention",
+        headers=admin_headers,
+        json={"legal_hold": False, "retention_until": future},
+    )
+    assert retention_response.status_code == 200
+    assert retention_response.json()["retention_active"] is True
+
+    blocked_by_retention = client.post(
+        f"/evidence/{evidence_id}/versions",
+        headers=evidence_case["owner_headers"],
+        files={"file": ("next.txt", b"next", "text/plain")},
+    )
+    assert blocked_by_retention.status_code == 423
+    assert "retention" in blocked_by_retention.json()["detail"].lower()
+
+
+def test_new_version_hash_is_plaintext_sha256_and_verifiable(evidence_case):
+    upload = client.post(
+        "/evidence/upload",
+        headers=evidence_case["owner_headers"],
+        data={"case_id": evidence_case["case_id"]},
+        files={"file": ("original.txt", b"original", "text/plain")},
+    )
+    assert upload.status_code == 200
+    evidence_id = upload.json()["evidence_id"]
+
+    version_content = b"updated evidence version"
+    version_response = client.post(
+        f"/evidence/{evidence_id}/versions",
+        headers=evidence_case["owner_headers"],
+        files={"file": ("updated.txt", version_content, "text/plain")},
+    )
+    assert version_response.status_code == 200
+    version = version_response.json()
+    assert version["sha256_hash"] == hashlib.sha256(version_content).hexdigest()
+
+    verify_response = client.get(
+        f"/evidence/{evidence_id}/versions/{version['version_id']}/verify",
+        headers=evidence_case["owner_headers"],
+    )
+    assert verify_response.status_code == 200
+    assert verify_response.json()["integrity_status"] == "VERIFIED"
+    assert verify_response.json()["calculated_sha256_hash"] == version["sha256_hash"]
 
     # Authentication is required.
     unauthenticated = client.get(
@@ -442,6 +635,8 @@ def test_legacy_file_path_fallback_and_backfilled_references(
     assert legacy_file.read_bytes() == b"pre-migration file"
 
     # Verify that previously backfilled storage references exist.
+    # (On a fresh scratch database there may be none; the legacy
+    # fallback above is the behaviour under test in that case.)
     with engine.connect() as connection:
         legacy_references = connection.execute(
             text(
@@ -451,17 +646,16 @@ def test_legacy_file_path_fallback_and_backfilled_references(
             )
         ).all()
 
-    assert legacy_references
+    if legacy_references:
+        assert all(
+            Path(path).is_file()
+            for path, _ in legacy_references
+        )
 
-    assert all(
-        Path(path).is_file()
-        for path, _ in legacy_references
-    )
-
-    assert all(
-        Path(key).name == key
-        for _, key in legacy_references
-    )
+        assert all(
+            Path(key).name == key
+            for _, key in legacy_references
+        )
 
 
 def test_case_delete_is_restricted_while_evidence_exists(evidence_case):

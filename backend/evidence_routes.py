@@ -2,11 +2,12 @@
 import hashlib
 import hmac
 import mimetypes
+from datetime import date, datetime, time, timedelta, timezone
 
+from pydantic import BaseModel
 from cryptography.exceptions import InvalidTag
 
 from pathlib import Path
-from datetime import datetime, timezone
 from uuid import uuid4
 from urllib.parse import quote
 
@@ -17,8 +18,10 @@ from fastapi import (
     Form,
     Depends,
     HTTPException,
+    Query,
     Request,
 )
+from sqlalchemy import or_
 
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
@@ -63,6 +66,11 @@ ALLOWED_EXTENSIONS = {
     ".doc", ".docx", ".txt",
     ".xlsx", ".csv", ".zip",
 }
+
+
+class EvidenceRetentionUpdate(BaseModel):
+    legal_hold: bool | None = None
+    retention_until: datetime | None = None
 
 
 # =======================================
@@ -113,6 +121,32 @@ def require_evidence_permission(current_user, permission, db):
         raise HTTPException(
             status_code=403,
             detail="You are not allowed to perform this evidence operation",
+        )
+
+
+def evidence_retention_state(evidence):
+    now = datetime.now(timezone.utc)
+    retention_until = evidence.retention_until
+    if retention_until and retention_until.tzinfo is None:
+        retention_until = retention_until.replace(tzinfo=timezone.utc)
+    return {
+        "legal_hold": bool(evidence.legal_hold),
+        "retention_until": evidence.retention_until,
+        "retention_active": bool(retention_until and retention_until > now),
+    }
+
+
+def require_evidence_mutable(evidence):
+    state = evidence_retention_state(evidence)
+    if state["legal_hold"]:
+        raise HTTPException(
+            status_code=423,
+            detail="Evidence is under active legal hold and cannot be modified.",
+        )
+    if state["retention_active"]:
+        raise HTTPException(
+            status_code=423,
+            detail="Evidence is under active retention and cannot be modified.",
         )
 
 
@@ -404,6 +438,12 @@ async def upload_evidence(
 
 @router.get("/")
 def list_evidence(
+    search: str | None = Query(default=None, max_length=200),
+    case_id: str | None = Query(default=None, max_length=20),
+    department_id: str | None = Query(default=None, max_length=36),
+    status: str | None = Query(default=None, max_length=30),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
@@ -417,9 +457,45 @@ def list_evidence(
     Administrator and auditor roles do not automatically bypass scope.
     """
 
-    all_records = db.query(Evidence).order_by(
-        Evidence.uploaded_at.desc()
-    ).all()
+    if date_from and date_to and date_to < date_from:
+        raise HTTPException(
+            status_code=422,
+            detail="date_to must be on or after date_from.",
+        )
+
+    query = db.query(Evidence).join(Case, Case.case_id == Evidence.case_id)
+
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                Evidence.original_filename.ilike(term),
+                Evidence.evidence_id.ilike(term),
+                Evidence.case_id.ilike(term),
+            )
+        )
+    if case_id:
+        query = query.filter(Evidence.case_id == case_id.strip())
+    if department_id:
+        query = query.filter(Case.department_id == department_id.strip())
+    if status:
+        query = query.filter(Evidence.status.ilike(status.strip()))
+    if date_from:
+        query = query.filter(
+            Evidence.uploaded_at
+            >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        )
+    if date_to:
+        query = query.filter(
+            Evidence.uploaded_at
+            < datetime.combine(
+                date_to + timedelta(days=1),
+                time.min,
+                tzinfo=timezone.utc,
+            )
+        )
+
+    all_records = query.order_by(Evidence.uploaded_at.desc()).all()
 
     accessible_records = []
 
@@ -445,6 +521,7 @@ def list_evidence(
                 "uploaded_by": item.uploaded_by,
                 "status": item.status,
                 "uploaded_at": item.uploaded_at,
+                **evidence_retention_state(item),
             }
             for item in accessible_records
         ],
@@ -590,6 +667,75 @@ def get_evidence(
         "uploaded_by": evidence.uploaded_by,
         "status": evidence.status,
         "uploaded_at": evidence.uploaded_at,
+        **evidence_retention_state(evidence),
+    }
+
+
+@router.patch("/{evidence_id}/retention")
+def update_evidence_retention(
+    evidence_id: str,
+    payload: EvidenceRetentionUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    require_evidence_permission(
+        current_user,
+        "evidence.manage_retention",
+        db,
+    )
+    evidence = (
+        db.query(Evidence)
+        .filter(Evidence.evidence_id == evidence_id)
+        .with_for_update()
+        .first()
+    )
+    if not evidence:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    check_evidence_access(
+        evidence,
+        current_user,
+        db,
+        "evidence.manage_retention",
+    )
+    fields = payload.model_fields_set
+    if not fields:
+        raise HTTPException(status_code=422, detail="At least one field is required.")
+    if "legal_hold" in fields and payload.legal_hold is None:
+        raise HTTPException(
+            status_code=422,
+            detail="legal_hold must be a boolean.",
+        )
+    if payload.retention_until and payload.retention_until.tzinfo is None:
+        raise HTTPException(
+            status_code=422,
+            detail="retention_until must include a timezone.",
+        )
+    if "retention_until" in fields:
+        if payload.retention_until is None:
+            evidence.retention_until = None
+        else:
+            evidence.retention_until = payload.retention_until
+    if "legal_hold" in fields:
+        evidence.legal_hold = payload.legal_hold
+
+    create_audit_log(
+        db=db,
+        current_user=current_user,
+        action="EVIDENCE_RETENTION_UPDATED",
+        details=(
+            f"Legal hold: {bool(evidence.legal_hold)}; "
+            f"retention until: {evidence.retention_until or 'none'}"
+        ),
+        evidence_id=evidence.evidence_id,
+        case_id=evidence.case_id,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    db.refresh(evidence)
+    return {
+        "evidence_id": evidence.evidence_id,
+        **evidence_retention_state(evidence),
     }
 
 

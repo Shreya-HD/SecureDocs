@@ -177,6 +177,9 @@ class Evidence(Base):
         default=lambda: datetime.now(timezone.utc)
     )
 
+    retention_until = Column(DateTime(timezone=True), nullable=True)
+    legal_hold = Column(Boolean, nullable=False, default=False)
+
     storage_reference = relationship(
         "EvidenceStorageReference",
         back_populates="evidence",

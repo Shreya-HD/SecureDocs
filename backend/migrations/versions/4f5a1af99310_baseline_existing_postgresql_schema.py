@@ -104,7 +104,8 @@ def upgrade() -> None:
     op.create_index("ix_evidence_evidence_id", "evidence", ["evidence_id"])
 
     # AUDIT LOGS
-    op.create_sequence("audit_logs_audit_id_seq")
+    # Alembic ops has no create_sequence(); use explicit DDL (P0 fix).
+    op.execute(sa.text("CREATE SEQUENCE audit_logs_audit_id_seq"))
 
     op.create_table(
         "audit_logs",

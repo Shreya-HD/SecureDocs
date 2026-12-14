@@ -12,8 +12,11 @@ import {
   X,
 } from "lucide-react";
 import api from "../api";
+import { hasPermission } from "../permissions";
 
 function UserManagement({ currentUser }) {
+  const canAssignRoles = hasPermission(currentUser, "users.assign_roles");
+  const canDeactivate = hasPermission(currentUser, "users.deactivate");
   const [users, setUsers] = useState([]);
   const [availableRoles, setAvailableRoles] = useState([]);
   const [search, setSearch] = useState("");
@@ -31,13 +34,24 @@ function UserManagement({ currentUser }) {
     setError("");
 
     try {
-      const [usersResponse, rolesResponse] = await Promise.all([
+      // P2: roles list requires roles.view; users list requires
+      // users.view. Load independently so a role without roles.view
+      // (e.g. Data Protection Officer) can still list users.
+      const [usersResult, rolesResult] = await Promise.allSettled([
         api.get("/users/"),
         api.get("/users/roles"),
       ]);
 
-      setUsers(usersResponse.data.users || []);
-      setAvailableRoles(rolesResponse.data.roles || []);
+      if (usersResult.status !== "fulfilled") {
+        throw usersResult.reason;
+      }
+
+      setUsers(usersResult.value.data.users || []);
+      setAvailableRoles(
+        rolesResult.status === "fulfilled"
+          ? rolesResult.value.data.roles || []
+          : []
+      );
     } catch (err) {
       setError(
         err.response?.data?.detail ||
@@ -363,29 +377,33 @@ function UserManagement({ currentUser }) {
 
                       <td className="px-5 py-5 min-w-[150px]">
                         <div className="flex flex-col items-start gap-2">
-                          <button
-                            onClick={() =>
-                              isEditing
-                                ? setEditingEmail(null)
-                                : startRoleEditing(user)
-                            }
-                            className="flex items-center gap-1.5 text-xs font-semibold text-[#416c9e] hover:text-[#14243a]"
-                          >
-                            {isEditing ? <X size={15} /> : <Settings2 size={15} />}
-                            {isEditing ? "Close" : "Manage Roles"}
-                          </button>
+                          {canAssignRoles && (
+                            <button
+                              onClick={() =>
+                                isEditing
+                                  ? setEditingEmail(null)
+                                  : startRoleEditing(user)
+                              }
+                              className="flex items-center gap-1.5 text-xs font-semibold text-[#416c9e] hover:text-[#14243a]"
+                            >
+                              {isEditing ? <X size={15} /> : <Settings2 size={15} />}
+                              {isEditing ? "Close" : "Manage Roles"}
+                            </button>
+                          )}
 
-                          <button
-                            disabled={isSaving || isOwnAccount}
-                            onClick={() => toggleUserStatus(user)}
-                            className="text-xs font-semibold text-[#923c4b] hover:underline disabled:opacity-40 disabled:cursor-not-allowed"
-                          >
-                            {isSaving
-                              ? "Please wait..."
-                              : user.is_active
-                                ? "Deactivate"
-                                : "Activate"}
-                          </button>
+                          {canDeactivate && (
+                            <button
+                              disabled={isSaving || isOwnAccount}
+                              onClick={() => toggleUserStatus(user)}
+                              className="text-xs font-semibold text-[#923c4b] hover:underline disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              {isSaving
+                                ? "Please wait..."
+                                : user.is_active
+                                  ? "Deactivate"
+                                  : "Activate"}
+                            </button>
+                          )}
 
                           {isOwnAccount && (
                             <span className="text-[10px] text-[#84909f]">

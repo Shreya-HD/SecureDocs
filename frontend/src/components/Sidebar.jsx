@@ -10,15 +10,31 @@ import {
   ShieldCheck,
   Scale,
   UserCheck,
+  KeyRound,
+  Building2,
 } from "lucide-react";
 
+import { hasAnyPermission, hasPermission } from "../permissions";
+
+// `permissions` = ANY of these seeded RBAC permissions must be present
+// for the item to be shown. Backend routes enforce the same checks.
 const menuItems = [
   { name: "Dashboard", icon: LayoutDashboard },
-  { name: "Case Management", icon: FolderKanban },
-  { name: "Evidence Management", icon: FileSearch },
-  { name: "Chain of Custody", icon: GitBranch },
-  { name: "Audit Logs", icon: ClipboardList },
-  { name: "User Management", icon: Users },
+  { name: "Case Management", icon: FolderKanban, permissions: ["cases.view"] },
+  {
+    name: "Evidence Management",
+    icon: FileSearch,
+    permissions: ["evidence.view", "evidence.upload"],
+  },
+  { name: "Chain of Custody", icon: GitBranch, permissions: ["custody.view"] },
+  {
+    name: "Access Requests",
+    icon: KeyRound,
+    permissions: ["access_requests.create", "access_requests.review"],
+  },
+  { name: "Audit Logs", icon: ClipboardList, permissions: ["audit.view"] },
+  { name: "Departments", icon: Building2, permissions: ["departments.view"] },
+  { name: "User Management", icon: Users, permissions: ["users.view"] },
 ];
 
 function Sidebar({ activePage, onNavigate, user }) {
@@ -78,7 +94,13 @@ function Sidebar({ activePage, onNavigate, user }) {
         </p>
 
         <div className="space-y-2">
-          {menuItems.map((item) => {
+          {menuItems
+            .filter(
+              (item) =>
+                !item.permissions ||
+                hasAnyPermission(user, item.permissions)
+            )
+            .map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.name;
 
@@ -99,8 +121,8 @@ function Sidebar({ activePage, onNavigate, user }) {
           })}
         </div>
 
-        {/* Super Administrator Navigation */}
-        {isSuperAdministrator && (
+        {/* Administration (users.view — backend enforces users.*) */}
+        {hasPermission(user, "users.view") && (
           <>
             <p className="text-[#eee2c2] text-[11px] font-bold uppercase tracking-[2px] mt-10 mb-4 px-3">
               Administration
@@ -124,17 +146,19 @@ function Sidebar({ activePage, onNavigate, user }) {
           System
         </p>
 
-        <button
-          onClick={() => onNavigate("Settings")}
-          className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-medium transition-all ${
-            activePage === "Settings"
-              ? "bg-[#087e83] text-white border-l-4 border-[#f0c45b]"
-              : "text-white hover:bg-[#706748] hover:text-white"
-          }`}
-        >
-          <Settings size={19} />
-          Settings
-        </button>
+        {hasPermission(user, "settings.view") && (
+          <button
+            onClick={() => onNavigate("Settings")}
+            className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-medium transition-all ${
+              activePage === "Settings"
+                ? "bg-[#087e83] text-white border-l-4 border-[#f0c45b]"
+                : "text-white hover:bg-[#706748] hover:text-white"
+            }`}
+          >
+            <Settings size={19} />
+            Settings
+          </button>
+        )}
       </nav>
 
       {/* User Profile */}

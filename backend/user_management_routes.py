@@ -15,6 +15,7 @@ from rbac_models import (
     UserDepartment,
 )
 from dependencies import get_current_user
+from rbac_service import user_has_role_permission
 
 
 router = APIRouter(
@@ -31,11 +32,19 @@ LEGACY_ROLE_MAP = {
 }
 
 
-def require_super_administrator(current_user: dict):
-    if "super_administrator" not in current_user.get("roles", []):
+def require_permission(db: Session, current_user: dict, permission_key: str):
+    """P1: enforce seeded users.* RBAC permissions (not role slugs).
+
+    Super Administrator holds all 34 permissions, System Administrator
+    holds users.* by seed; everyone else is denied here. Existing
+    safety rails inside the routes (never grant/remove the last
+    Super Administrator, never deactivate your own account) are kept.
+    """
+    email = current_user.get("email")
+    if not email or not user_has_role_permission(db, email, permission_key):
         raise HTTPException(
             status_code=403,
-            detail="Only the Super Administrator can manage users.",
+            detail=f"Permission required: {permission_key}",
         )
 
 
@@ -73,7 +82,7 @@ def list_users(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.view")
 
     users = (
         db.query(User)
@@ -150,7 +159,7 @@ def list_available_roles(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "roles.view")
 
     roles = (
         db.query(Role)
@@ -184,7 +193,7 @@ def update_user_status(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.deactivate")
 
     target_email = email.strip().lower()
     actor_email = current_user["email"].lower()
@@ -292,7 +301,7 @@ def update_user_roles(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.assign_roles")
 
     target_email = email.strip().lower()
     actor_email = current_user["email"].lower()

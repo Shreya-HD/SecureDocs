@@ -12,7 +12,7 @@ Provides authenticated endpoints for:
 All service operations are committed as one database transaction.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,11 +20,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from database import get_db
+from db_models import Case, Evidence
 from dependencies import get_current_user
 from rbac_models import (
     AccessRequest,
     AccessRequestApproval,
     Permission,
+    TemporaryAccessGrant,
 )
 from rbac_service import (
     user_has_role_permission,
@@ -277,6 +279,14 @@ def list_my_requests(
 ):
     email = get_actor_email(current_user)
 
+    # P1: listing your own requests requires the same permission as
+    # creating them (rows remain requester-scoped either way).
+    require_permission(
+        db,
+        email,
+        "access_requests.create",
+    )
+
     requests = (
         db.query(AccessRequest)
         .filter(
@@ -461,6 +471,69 @@ def cancel_request(
 # ==========================================================
 # 7. REVOKE TEMPORARY ACCESS GRANT
 # ==========================================================
+
+@router.get("/grants")
+def list_active_grants(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    email = get_actor_email(current_user)
+    require_permission(db, email, "access_requests.review")
+    now = datetime.now(timezone.utc)
+    grants = (
+        db.query(TemporaryAccessGrant, Permission.permission_key)
+        .join(
+            Permission,
+            Permission.permission_id == TemporaryAccessGrant.permission_id,
+        )
+        .filter(
+            TemporaryAccessGrant.revoked_at.is_(None),
+            TemporaryAccessGrant.expires_at > now,
+            TemporaryAccessGrant.user_email != email,
+            TemporaryAccessGrant.scope_type.in_(("case", "evidence")),
+        )
+        .order_by(TemporaryAccessGrant.created_at.desc())
+        .all()
+    )
+    visible = []
+    for grant, permission_key in grants:
+        if grant.scope_type == "case":
+            case = db.query(Case).filter(Case.case_id == grant.scope_id).first()
+        else:
+            evidence = (
+                db.query(Evidence)
+                .filter(Evidence.evidence_id == grant.scope_id)
+                .first()
+            )
+            case = (
+                db.query(Case)
+                .filter(Case.case_id == evidence.case_id)
+                .first()
+                if evidence else None
+            )
+        if not case or not case.department_id:
+            continue
+        if not user_is_department_approver(
+            db,
+            email,
+            case.department_id,
+            grant.scope_type,
+        ):
+            continue
+        visible.append({
+            "grant_id": grant.grant_id,
+            "user_email": grant.user_email,
+            "permission_key": permission_key,
+            "scope_type": grant.scope_type,
+            "scope_id": grant.scope_id,
+            "reason": grant.reason,
+            "starts_at": grant.starts_at.isoformat(),
+            "expires_at": grant.expires_at.isoformat(),
+            "created_at": grant.created_at.isoformat(),
+            "status": "active" if grant.starts_at <= now else "scheduled",
+        })
+    return {"items": visible, "total": len(visible)}
+
 
 @router.post("/grants/{grant_id}/revoke")
 def revoke_grant(

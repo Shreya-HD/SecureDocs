@@ -22,92 +22,180 @@ import CaseManagement from "./components/CaseManagement";
 import EvidenceManagement from "./components/EvidenceManagement";
 import ChainOfCustody from "./components/ChainOfCustody";
 import AuditLogs from "./components/AuditLogs";
+import AccessRequests from "./components/AccessRequests";
+import DepartmentManagement from "./components/DepartmentManagement";
 import RegistrationApprovals from "./components/RegistrationApprovals";
 import UserManagement from "./components/UserManagement";
 import Login from "./components/Login";
 import Registration from "./components/Registration";
+import { hasAnyPermission, hasPermission } from "./permissions";
 
 // ---------------------------------------
-// DASHBOARD STATISTICS
+// LIVE DASHBOARD HELPERS (P2)
 // ---------------------------------------
 
-const stats = [
-  {
-    title: "Total Active Cases",
-    value: "128",
-    change: "+12% this month",
-    icon: BriefcaseBusiness,
-    color: "navy",
-  },
-  {
-    title: "Closed Cases",
-    value: "64",
-    change: "+8% this month",
-    icon: FolderCheck,
-    color: "teal",
-  },
-  {
-    title: "Pending Access Requests",
-    value: "12",
-    change: "Requires attention",
-    icon: Clock,
-    color: "gold",
-  },
-  {
-    title: "Evidence Awaiting Placement",
-    value: "09",
-    change: "3 uploaded today",
-    icon: FileWarning,
-    color: "burgundy",
-  },
-];
+function timeAgo(value) {
+  if (!value) return "—";
+  const seconds = Math.floor((Date.now() - new Date(value).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
-// ---------------------------------------
-// RECENT ACTIVITIES
-// ---------------------------------------
-
-const activities = [
-  {
-    title: "New evidence uploaded",
-    description: "CASE-2026-001 · Digital Evidence",
-    time: "10 minutes ago",
-    icon: Upload,
-    color: "teal",
-  },
-  {
-    title: "Case status updated",
-    description: "CASE-2026-014 · Investigation",
-    time: "35 minutes ago",
-    icon: FolderCheck,
-    color: "navy",
-  },
-  {
-    title: "Access request submitted",
-    description: "CASE-2026-008 · Investigator",
-    time: "1 hour ago",
-    icon: UserCheck,
-    color: "burgundy",
-  },
-  {
-    title: "Document added",
-    description: "CASE-2026-021 · Legal Document",
-    time: "2 hours ago",
-    icon: FileText,
-    color: "gold",
-  },
-];
+function asArray(data, ...keys) {
+  if (Array.isArray(data)) return data;
+  for (const key of keys) {
+    if (Array.isArray(data?.[key])) return data[key];
+  }
+  return [];
+}
 
 // ---------------------------------------
 // DASHBOARD
 // ---------------------------------------
 
-function Dashboard({ onNavigate }) {
+function Dashboard({ onNavigate, user }) {
   const colorClasses = {
     navy: "bg-[#e9eef5] text-[#14243a]",
     teal: "bg-[#e1f2ef] text-[#087e83]",
     gold: "bg-[#f8f0dc] text-[#a77920]",
     burgundy: "bg-[#f3e7e9] text-[#773b45]",
   };
+
+  // P2: live, permission-scoped dashboard data. Each widget only calls
+  // endpoints the current role may use; failures degrade to "—".
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [cases, setCases] = useState(null);
+  const [evidence, setEvidence] = useState(null);
+  const [pendingRegistrations, setPendingRegistrations] = useState(null);
+  const [reviewQueue, setReviewQueue] = useState(null);
+  const [auditItems, setAuditItems] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      setLoading(true);
+      const jobs = [];
+
+      if (hasPermission(user, "cases.view")) {
+        jobs.push(
+          api.get("/cases/").then((r) => {
+            if (!cancelled) setCases(asArray(r.data, "cases", "items"));
+          }).catch(() => { if (!cancelled) setCases([]); })
+        );
+      }
+      if (hasAnyPermission(user, ["evidence.view", "evidence.upload"])) {
+        jobs.push(
+          api.get("/evidence/").then((r) => {
+            if (!cancelled) setEvidence(asArray(r.data, "evidence", "items"));
+          }).catch(() => { if (!cancelled) setEvidence([]); })
+        );
+      }
+      if (hasPermission(user, "users.view")) {
+        jobs.push(
+          api.get("/registration-requests/pending").then((r) => {
+            if (!cancelled) {
+              setPendingRegistrations(r.data?.total ?? asArray(r.data, "requests").length);
+            }
+          }).catch(() => { if (!cancelled) setPendingRegistrations(null); })
+        );
+      }
+      if (hasPermission(user, "access_requests.review")) {
+        jobs.push(
+          api.get("/access-requests/review-queue").then((r) => {
+            if (!cancelled) setReviewQueue(asArray(r.data, "requests", "items").length);
+          }).catch(() => { if (!cancelled) setReviewQueue(null); })
+        );
+      }
+      if (hasPermission(user, "audit.view")) {
+        jobs.push(
+          api.get("/audit-logs/", { params: { limit: 5 } }).then((r) => {
+            if (!cancelled) setAuditItems(asArray(r.data, "items", "logs"));
+          }).catch(() => { if (!cancelled) setAuditItems([]); })
+        );
+      }
+
+      const results = await Promise.allSettled(jobs);
+      if (!cancelled) {
+        if (results.every((r) => r.status === "rejected")) {
+          setLoadError("Unable to load dashboard data. Check your connection and refresh.");
+        }
+        setLoading(false);
+      }
+    }
+
+    load();
+    return () => { cancelled = true; };
+  }, [user]);
+
+  const openCases = (cases || []).filter((c) => c.status === "Open").length;
+  const closedCases = (cases || []).filter((c) => c.status === "Closed").length;
+
+  const stats = [
+    {
+      title: "Visible Cases",
+      value: loading ? "…" : cases === null ? "—" : cases.length,
+      change: cases === null ? "Not available for your role" : `${openCases} open · ${closedCases} closed`,
+      icon: BriefcaseBusiness,
+      color: "navy",
+    },
+    {
+      title: "Evidence Records",
+      value: loading ? "…" : evidence === null ? "—" : evidence.length,
+      change: evidence === null ? "Not available for your role" : "Accessible to you now",
+      icon: FileText,
+      color: "teal",
+    },
+    {
+      title: "Pending Registrations",
+      value: loading ? "…" : pendingRegistrations === null ? "—" : pendingRegistrations,
+      change: pendingRegistrations === null ? "Requires users.view" : "Awaiting review",
+      icon: Clock,
+      color: "gold",
+    },
+    {
+      title: "Access Reviews Pending",
+      value: loading ? "…" : reviewQueue === null ? "—" : reviewQueue,
+      change: reviewQueue === null ? "Requires access_requests.review" : "Awaiting your decision",
+      icon: FileWarning,
+      color: "burgundy",
+    },
+  ];
+
+  const activities = auditItems.slice(0, 5).map((item) => ({
+    title: item.action?.replaceAll("_", " ") || "Activity",
+    description: [item.case_id, item.actor_email].filter(Boolean).join(" · "),
+    time: timeAgo(item.created_at),
+    icon: Upload,
+    color: "teal",
+  }));
+
+  const totalForBars = Math.max((cases || []).length, 1);
+  const statusBars = [
+    {
+      label: "Open Cases",
+      value: Math.round((openCases / totalForBars) * 100),
+      color: "bg-[#087e83]",
+      text: "text-[#087e83]",
+    },
+    {
+      label: "Closed Cases",
+      value: Math.round((closedCases / totalForBars) * 100),
+      color: "bg-[#416c9e]",
+      text: "text-[#416c9e]",
+    },
+    {
+      label: "Other / In Progress",
+      value: Math.max(0, 100 - Math.round((openCases / totalForBars) * 100) - Math.round((closedCases / totalForBars) * 100)),
+      color: "bg-[#b68a36]",
+      text: "text-[#a77920]",
+    },
+  ];
 
   return (
     <div className="space-y-8">
@@ -129,14 +217,22 @@ function Dashboard({ onNavigate }) {
           </p>
         </div>
 
-        <button
-          onClick={() => onNavigate("Case Management")}
-          className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] text-white px-5 py-3 rounded-xl text-sm font-semibold shadow-md shadow-teal-900/10 transition"
-        >
-          <Plus size={18} />
-          Create New Case
-        </button>
+        {hasPermission(user, "cases.create") && (
+          <button
+            onClick={() => onNavigate("Case Management")}
+            className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] text-white px-5 py-3 rounded-xl text-sm font-semibold shadow-md shadow-teal-900/10 transition"
+          >
+            <Plus size={18} />
+            Create New Case
+          </button>
+        )}
       </div>
+
+      {loadError && (
+        <div className="bg-[#f3e7e9] border border-[#e4c5ca] text-[#773b45] rounded-xl p-4 text-sm">
+          {loadError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {stats.map((stat) => {
@@ -190,6 +286,14 @@ function Dashboard({ onNavigate }) {
           </div>
 
           <div className="space-y-5 mt-7">
+            {loading && activities.length === 0 && (
+              <p className="text-[#84909f] text-sm">Loading recent activity…</p>
+            )}
+            {!loading && activities.length === 0 && (
+              <p className="text-[#84909f] text-sm">
+                No recent activity is visible for your role.
+              </p>
+            )}
             {activities.map((activity, index) => {
               const Icon = activity.icon;
 
@@ -225,35 +329,16 @@ function Dashboard({ onNavigate }) {
             <FileWarning size={20} className="text-[#087e83]" />
 
             <h3 className="text-lg font-bold text-[#14243a]">
-              Evidence Status
+              Case Status
             </h3>
           </div>
 
           <p className="text-[#84909f] text-sm mt-2">
-            Evidence distribution overview
+            Distribution of cases visible to you
           </p>
 
           <div className="mt-7 space-y-6">
-            {[
-              {
-                label: "Verified",
-                value: 72,
-                color: "bg-[#087e83]",
-                text: "text-[#087e83]",
-              },
-              {
-                label: "Under Review",
-                value: 18,
-                color: "bg-[#416c9e]",
-                text: "text-[#416c9e]",
-              },
-              {
-                label: "Pending",
-                value: 10,
-                color: "bg-[#b68a36]",
-                text: "text-[#a77920]",
-              },
-            ].map((item) => (
+            {statusBars.map((item) => (
               <div key={item.label}>
                 <div className="flex justify-between text-sm mb-2">
                   <span className="text-[#475569] font-medium">
@@ -515,18 +600,24 @@ function App() {
 
         <div className="p-5 md:p-8 min-w-0">
           {activePage === "Dashboard" ? (
-            <Dashboard onNavigate={setActivePage} />
-          ) : activePage === "Case Management" ? (
-            <CaseManagement />
-          ) : activePage === "Evidence Management" ? (
-            <EvidenceManagement />
-          ) : activePage === "Chain of Custody" ? (
-            <ChainOfCustody />
-          ) : activePage === "Audit Logs" ? (
+            <Dashboard onNavigate={setActivePage} user={user} />
+          ) : activePage === "Case Management" && hasPermission(user, "cases.view") ? (
+            <CaseManagement currentUser={user} />
+          ) : activePage === "Evidence Management" &&
+            hasAnyPermission(user, ["evidence.view", "evidence.upload"]) ? (
+            <EvidenceManagement currentUser={user} />
+          ) : activePage === "Chain of Custody" && hasPermission(user, "custody.view") ? (
+            <ChainOfCustody currentUser={user} />
+          ) : activePage === "Access Requests" &&
+            hasAnyPermission(user, ["access_requests.create", "access_requests.review"]) ? (
+            <AccessRequests currentUser={user} />
+          ) : activePage === "Audit Logs" && hasPermission(user, "audit.view") ? (
             <AuditLogs />
-          ) : activePage === "User Management" && isSuperAdministrator ? (
+          ) : activePage === "Departments" && hasPermission(user, "departments.view") ? (
+            <DepartmentManagement currentUser={user} />
+          ) : activePage === "User Management" && hasPermission(user, "users.view") ? (
             <UserManagement currentUser={user} />
-          ) : activePage === "Registration Approvals" && isSuperAdministrator ? (
+          ) : activePage === "Registration Approvals" && hasPermission(user, "users.view") ? (
             <RegistrationApprovals />
           ) : (
             <div className="bg-white border border-[#e5e1d8] rounded-2xl p-8 shadow-sm">
@@ -535,7 +626,9 @@ function App() {
               </h2>
 
               <p className="text-[#64748b] mt-2">
-                This module will be developed in the next stage.
+                {activePage === "Settings"
+                  ? "Settings are not available in this build yet. All other modules are permission-gated and enforced by the backend."
+                  : "You do not have permission to access this module, or it is not available for your role."}
               </p>
             </div>
           )}

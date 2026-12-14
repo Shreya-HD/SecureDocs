@@ -12,9 +12,11 @@ import {
 } from "lucide-react";
 
 import api from "../api";
+import { hasPermission } from "../permissions";
 
-function CaseManagement() {
+function CaseManagement({ currentUser }) {
   const [cases, setCases] = useState([]);
+  const [selectedCase, setSelectedCase] = useState(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [showForm, setShowForm] = useState(false);
@@ -135,7 +137,8 @@ function CaseManagement() {
     return new Date(value).toLocaleDateString("en-IN");
   }
 
-  // Retrieve and display individual case details
+  // Retrieve and display individual case details in a modal (P2:
+  // replaces the previous alert() dialog).
   async function viewCase(caseId) {
     setError("");
 
@@ -144,21 +147,7 @@ function CaseManagement() {
         `/cases/${encodeURIComponent(caseId)}`
       );
 
-      const item = response.data;
-
-      alert(
-        `CASE DETAILS\n\n` +
-        `Case ID: ${item.case_id}\n` +
-        `Title: ${item.case_title}\n` +
-        `Type: ${item.case_type}\n` +
-        `Department: ${item.department_name || "Not available"}\n` +
-        `Department Code: ${item.department_code || "Not available"}\n` +
-        `Investigator: ${item.created_by}\n` +
-        `Status: ${item.status}\n` +
-        `Incident Date: ${formatDate(item.incident_date)}\n` +
-        `Created Date: ${formatDate(item.created_at)}\n\n` +
-        `Description:\n${item.description || "Not available"}`
-      );
+      setSelectedCase(response.data);
     } catch (err) {
       setError(
         err.response?.data?.detail ||
@@ -200,17 +189,19 @@ function CaseManagement() {
             Refresh
           </button>
 
-          <button
-            onClick={() => {
-              setError("");
-              setSuccess("");
-              setShowForm(true);
-            }}
-            className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] px-5 py-3 rounded-xl text-white text-sm font-semibold shadow-md transition"
-          >
-            <Plus size={18} />
-            Create New Case
-          </button>
+          {hasPermission(currentUser, "cases.create") && (
+            <button
+              onClick={() => {
+                setError("");
+                setSuccess("");
+                setShowForm(true);
+              }}
+              className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] px-5 py-3 rounded-xl text-white text-sm font-semibold shadow-md transition"
+            >
+              <Plus size={18} />
+              Create New Case
+            </button>
+          )}
         </div>
       </div>
 
@@ -564,6 +555,58 @@ function CaseManagement() {
               </div>
 
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CASE DETAILS MODAL */}
+      {selectedCase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#101b2b]/60 p-4">
+          <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl bg-[#faf9f6] shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-[#e5e1d8] bg-white p-5 sm:p-6">
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold text-[#14243a] truncate">
+                  {selectedCase.case_title}
+                </h3>
+                <p className="text-sm text-[#84909f] mt-1 break-all">
+                  {selectedCase.case_id}
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedCase(null)}
+                className="p-2 rounded-lg border border-[#e5e1d8] bg-white text-[#64748b] hover:bg-[#f7f6f2] shrink-0"
+                aria-label="Close case details"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {[
+                  ["Type", selectedCase.case_type],
+                  ["Status", selectedCase.status],
+                  ["Department", selectedCase.department_name || selectedCase.department_code || "Not available"],
+                  ["Created By", selectedCase.created_by],
+                  ["Incident Date", formatDate(selectedCase.incident_date)],
+                  ["Created Date", formatDate(selectedCase.created_at)],
+                ].map(([label, value]) => (
+                  <div key={label} className="p-4 bg-white border border-[#eeeae2] rounded-xl min-w-0">
+                    <p className="text-xs font-medium text-[#84909f] mb-1">{label}</p>
+                    <p className="text-sm font-semibold text-[#14243a] break-all">
+                      {value || "Not available"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 bg-white border border-[#eeeae2] rounded-xl">
+                <p className="text-xs font-medium text-[#84909f] mb-1">Description</p>
+                <p className="text-sm text-[#475569] leading-relaxed">
+                  {selectedCase.description || "Not available"}
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       )}

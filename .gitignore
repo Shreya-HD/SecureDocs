@@ -48,6 +48,9 @@ backend/evidence_ui_test.txt
 *.sqlite
 *.sqlite3
 
+# Local disposable PostgreSQL dev cluster (P0)
+backend/.pgdev/
+
 # Old backup and legacy files
 backend/*_backup*.py
 backend/*_before_*.py

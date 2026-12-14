@@ -491,6 +491,10 @@ def get_user_permission_keys(
             RolePermission.permission_id == Permission.permission_id,
         )
         .join(
+            Role,
+            Role.role_id == RolePermission.role_id,
+        )
+        .join(
             UserRole,
             UserRole.role_id == Role.role_id,
         )

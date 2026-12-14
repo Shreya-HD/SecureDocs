@@ -17,10 +17,11 @@ import {
   ShieldAlert,
   X,
   Upload,
-  Check,
+  LockKeyhole,
 } from "lucide-react";
 
 import api from "../api";
+import { hasPermission } from "../permissions";
 
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -63,7 +64,7 @@ function getFileExtension(filename = "") {
 // EVIDENCE MANAGEMENT
 // ---------------------------------------
 
-function EvidenceManagement() {
+function EvidenceManagement({ currentUser }) {
 
   const [cases, setCases] = useState([]);
   const [evidence, setEvidence] = useState([]);
@@ -74,6 +75,7 @@ function EvidenceManagement() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [downloadingId, setDownloadingId] = useState("");
+const [verifyingId, setVerifyingId] = useState("");
 
   // Version history state
   const [versionEvidence, setVersionEvidence] = useState(null);
@@ -85,25 +87,45 @@ function EvidenceManagement() {
   const [changeDescription, setChangeDescription] = useState("");
   const [versionUploading, setVersionUploading] = useState(false);
   const [versionBusyId, setVersionBusyId] = useState("");
+  const [versionIntegrityStatuses, setVersionIntegrityStatuses] = useState({});
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
+  const [caseFilter, setCaseFilter] = useState("");
+  const [departmentFilter, setDepartmentFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [integrityStatuses, setIntegrityStatuses] = useState({});
+  const [retentionEvidence, setRetentionEvidence] = useState(null);
+  const [retentionUntil, setRetentionUntil] = useState("");
+  const [legalHold, setLegalHold] = useState(false);
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const canVerify = hasPermission(currentUser, "evidence.verify");
+  const canManageRetention = hasPermission(currentUser, "evidence.manage_retention");
 
   // ---------------------------------------
   // LOAD CASES AND EVIDENCE
   // ---------------------------------------
 
-  async function loadData() {
+  async function loadData(filters = {}) {
 
     setLoading(true);
     setError("");
 
     try {
 
+      const evidenceParams = {};
+      if (filters.search?.trim()) evidenceParams.search = filters.search.trim();
+      if (filters.case_id) evidenceParams.case_id = filters.case_id;
+      if (filters.department_id) evidenceParams.department_id = filters.department_id;
+      if (filters.status) evidenceParams.status = filters.status;
+      if (filters.date_from) evidenceParams.date_from = filters.date_from;
+      if (filters.date_to) evidenceParams.date_to = filters.date_to;
       const [caseResponse, evidenceResponse] = await Promise.all([
         api.get("/cases/"),
-        api.get("/evidence/")
+        api.get("/evidence/", { params: evidenceParams })
       ]);
 
       setCases(
@@ -187,12 +209,9 @@ function EvidenceManagement() {
 
       const response = await api.post(
         "/evidence/upload",
-        formData,
-        {
-          headers: {
-            "Content-Type": "multipart/form-data"
-          }
-        }
+        formData
+        // No manual Content-Type: the browser must set the multipart
+        // boundary, otherwise FastAPI rejects the upload (P0 fix).
       );
 
       setSuccess(
@@ -219,6 +238,103 @@ function EvidenceManagement() {
     }
   }
 
+
+  // ---------------------------------------
+  // VERIFY MAIN EVIDENCE INTEGRITY (P2)
+  // ---------------------------------------
+
+  async function handleVerify(item) {
+    setError("");
+    setSuccess("");
+    setVerifyingId(item.evidence_id);
+
+    try {
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(item.evidence_id)}/verify`
+      );
+
+      const data = response.data;
+      const ok = data.integrity_verified ?? data.verified ?? data.hash_match;
+      setIntegrityStatuses((previous) => ({
+        ...previous,
+        [item.evidence_id]: ok === false ? "TAMPERED" : "VERIFIED",
+      }));
+
+      setSuccess(
+        ok === false
+          ? `Integrity check completed with a mismatch: ${item.original_filename}`
+          : `Integrity verified (SHA-256 match): ${item.original_filename}`
+      );
+    } catch (err) {
+      console.error("Evidence verify error:", err);
+      setIntegrityStatuses((previous) => ({
+        ...previous,
+        [item.evidence_id]: err.response?.status === 409 ? "TAMPERED" : "UNVERIFIED",
+      }));
+
+      if (err.response?.status === 409) {
+        setError("Integrity verification failed. The stored file may have been modified.");
+      } else {
+        setError(
+          err.response?.data?.detail ||
+          "Unable to verify evidence integrity. Please try again."
+        );
+      }
+    } finally {
+      setVerifyingId("");
+    }
+  }
+
+  function applyEvidenceFilters(event) {
+    event.preventDefault();
+    loadData({
+      search: searchTerm,
+      case_id: caseFilter,
+      department_id: departmentFilter,
+      status: statusFilter,
+      date_from: dateFrom,
+      date_to: dateTo,
+    });
+  }
+
+  function openRetention(item) {
+    setRetentionEvidence(item);
+    setLegalHold(Boolean(item.legal_hold));
+    setRetentionUntil(item.retention_until ? item.retention_until.slice(0, 10) : "");
+  }
+
+  async function saveRetention(event) {
+    event.preventDefault();
+    if (!retentionEvidence) return;
+    setRetentionBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.patch(
+        `/evidence/${encodeURIComponent(retentionEvidence.evidence_id)}/retention`,
+        {
+          legal_hold: legalHold,
+          retention_until: retentionUntil
+            ? new Date(`${retentionUntil}T23:59:59.000Z`).toISOString()
+            : null,
+        }
+      );
+      setSuccess("Retention and legal-hold settings updated.");
+      setRetentionEvidence(null);
+      await loadData({
+        search: searchTerm,
+        case_id: caseFilter,
+        department_id: departmentFilter,
+        status: statusFilter,
+        date_from: dateFrom,
+        date_to: dateTo,
+      });
+    } catch (err) {
+      setError(err.response?.data?.detail || "Unable to update retention settings.");
+    } finally {
+      setRetentionBusy(false);
+    }
+  }
 
   // ---------------------------------------
   // DOWNLOAD EVIDENCE
@@ -329,9 +445,13 @@ function EvidenceManagement() {
     try {
       const response = await api.post(
         `/evidence/${encodeURIComponent(versionEvidence.evidence_id)}/versions`,
-        formData,
-        { headers: { "Content-Type": "multipart/form-data" } }
+        formData
+        // No manual Content-Type (multipart boundary must be set by the browser).
       );
+      setVersionIntegrityStatuses((previous) => ({
+        ...previous,
+        [response.data.version_id]: "UNVERIFIED",
+      }));
       setVersionSuccess(
         `Version ${response.data.version_number} uploaded successfully.`
       );
@@ -359,11 +479,19 @@ function EvidenceManagement() {
       const response = await api.get(
         `/evidence/${encodeURIComponent(versionEvidence.evidence_id)}/versions/${encodeURIComponent(version.version_id)}/verify`
       );
+      setVersionIntegrityStatuses((previous) => ({
+        ...previous,
+        [version.version_id]: "VERIFIED",
+      }));
       setVersionSuccess(
         `Version ${response.data.version_number}: SHA-256 integrity VERIFIED.`
       );
     } catch (err) {
       console.error("Version verification error:", err);
+      setVersionIntegrityStatuses((previous) => ({
+        ...previous,
+        [version.version_id]: err.response?.status === 409 ? "TAMPERED" : "UNVERIFIED",
+      }));
       setVersionError(err.response?.data?.detail || "Version integrity verification failed.");
     } finally {
       setVersionBusyId("");
@@ -406,16 +534,7 @@ function EvidenceManagement() {
   // SEARCH FILTER
   // ---------------------------------------
 
-  const filteredEvidence = evidence.filter((item) => {
-
-    const search = searchTerm.toLowerCase();
-
-    return (
-      (item.original_filename || "").toLowerCase().includes(search) ||
-      (item.case_id || "").toLowerCase().includes(search) ||
-      (item.evidence_id || "").toLowerCase().includes(search)
-    );
-  });
+  const filteredEvidence = evidence;
 
 
   const pendingCount = evidence.filter(
@@ -530,6 +649,7 @@ function EvidenceManagement() {
 
       {/* UPLOAD SECTION */}
 
+      {hasPermission(currentUser, "evidence.upload") && (
       <div className="bg-white border border-[#e5e1d8] rounded-2xl p-6 shadow-sm">
 
         <div className="flex items-center gap-3 mb-6">
@@ -718,45 +838,69 @@ function EvidenceManagement() {
         </div>
 
       </div>
+      )}
 
 
       {/* EVIDENCE RECORDS */}
 
       <div className="bg-white border border-[#e5e1d8] rounded-2xl p-6 shadow-sm">
 
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <div className="mb-6">
+          <h3 className="text-lg font-bold text-[#14243a]">Evidence Records</h3>
+          <p className="text-sm text-[#84909f] mt-1">
+            Search and filter records on the server by case, department, status, and upload date.
+          </p>
+        </div>
 
-          <div>
-
-            <h3 className="text-lg font-bold text-[#14243a]">
-              Evidence Records
-            </h3>
-
-            <p className="text-sm text-[#84909f] mt-1">
-              Evidence files associated with your accessible cases.
-            </p>
-
-          </div>
-
-
-          <div className="relative w-full md:w-72">
-
-            <Search
-              size={17}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[#84909f]"
-            />
-
+        <form onSubmit={applyEvidenceFilters} className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-6">
+          <label className="relative md:col-span-2">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#84909f]" />
             <input
-              type="text"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Search evidence..."
-              className="w-full border border-[#e5e1d8] bg-[#faf9f6] rounded-xl py-2.5 pl-9 pr-3 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+              placeholder="Filename, case, or evidence ID"
+              className="w-full border border-[#e5e1d8] bg-[#faf9f6] rounded-xl py-2.5 pl-9 pr-3 text-sm outline-none focus:border-[#087e83]"
             />
-
+          </label>
+          <select value={caseFilter} onChange={(event) => setCaseFilter(event.target.value)} className="border border-[#e5e1d8] bg-white rounded-xl px-3 py-2.5 text-sm">
+            <option value="">All accessible cases</option>
+            {cases.map((item) => <option key={item.case_id} value={item.case_id}>{item.case_id}</option>)}
+          </select>
+          <select value={departmentFilter} onChange={(event) => setDepartmentFilter(event.target.value)} className="border border-[#e5e1d8] bg-white rounded-xl px-3 py-2.5 text-sm">
+            <option value="">All departments</option>
+            {[...new Map(cases.filter((item) => item.department_id).map((item) => [item.department_id, item.department_name || item.department_id])).entries()].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="border border-[#e5e1d8] bg-white rounded-xl px-3 py-2.5 text-sm">
+            <option value="">All statuses</option>
+            <option value="Pending">Pending</option>
+            <option value="Approved">Approved</option>
+            <option value="Rejected">Rejected</option>
+          </select>
+          <label className="text-xs text-[#64748b]">
+            From
+            <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} className="block w-full mt-1 border border-[#e5e1d8] rounded-xl px-3 py-2 text-sm" />
+          </label>
+          <label className="text-xs text-[#64748b]">
+            To
+            <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} className="block w-full mt-1 border border-[#e5e1d8] rounded-xl px-3 py-2 text-sm" />
+          </label>
+          <div className="flex gap-2 md:col-span-3 xl:col-span-6">
+            <button type="submit" disabled={loading} className="inline-flex items-center gap-2 bg-[#087e83] text-white px-4 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50">
+              <Search size={15} /> Apply filters
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm(""); setCaseFilter(""); setDepartmentFilter("");
+                setStatusFilter(""); setDateFrom(""); setDateTo("");
+                loadData();
+              }}
+              className="border border-[#e5e1d8] px-4 py-2.5 rounded-xl text-sm font-semibold"
+            >
+              Clear
+            </button>
           </div>
-
-        </div>
+        </form>
 
 
         {loading ? (
@@ -874,6 +1018,17 @@ function EvidenceManagement() {
                         <Clock3 size={13} />
                         {item.status}
                       </span>
+                      <p className="mt-2 text-xs font-semibold">
+                        {integrityStatuses[item.evidence_id] === "VERIFIED" ? (
+                          <span className="text-[#087e83]">Integrity: Verified</span>
+                        ) : integrityStatuses[item.evidence_id] === "TAMPERED" ? (
+                          <span className="text-[#a12b3c]">Integrity: Tampered</span>
+                        ) : (
+                          <span className="text-[#84909f]">Integrity: Unverified</span>
+                        )}
+                      </p>
+                      {item.legal_hold && <p className="mt-1 text-xs font-semibold text-[#a12b3c]">Legal hold active</p>}
+                      {item.retention_active && <p className="mt-1 text-xs text-[#8b6824]">Retained until {formatDate(item.retention_until)}</p>}
 
                     </td>
 
@@ -881,6 +1036,27 @@ function EvidenceManagement() {
                     <td className="py-4 px-3 text-right">
 
                       <div className="inline-flex items-center gap-2">
+                        {canVerify && <button
+                          onClick={() => handleVerify(item)}
+                          disabled={verifyingId === item.evidence_id}
+                          className="inline-flex items-center gap-2 bg-[#f8f0dc] hover:bg-[#f1e5c3] text-[#8b6824] px-3 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          {verifyingId === item.evidence_id ? (
+                            <RefreshCw size={15} className="animate-spin" />
+                          ) : (
+                            <ShieldCheck size={15} />
+                          )}
+                          {verifyingId === item.evidence_id ? "Checking..." : "Verify"}
+                        </button>}
+
+                        {canManageRetention && <button
+                          onClick={() => openRetention(item)}
+                          className="inline-flex items-center gap-2 bg-[#f3e7e9] hover:bg-[#ead5d9] text-[#773b45] px-3 py-2 rounded-lg text-xs font-semibold transition"
+                        >
+                          <LockKeyhole size={15} />
+                          Retention
+                        </button>}
+
                         <button
                           onClick={() => loadVersionHistory(item)}
                           className="inline-flex items-center gap-2 bg-[#f1f4f5] hover:bg-[#e4eaec] text-[#14243a] px-3 py-2 rounded-lg text-xs font-semibold transition"
@@ -889,7 +1065,7 @@ function EvidenceManagement() {
                           Versions
                         </button>
 
-                        <button
+                        {hasPermission(currentUser, "evidence.download") && <button
                           onClick={() => handleDownload(item)}
                           disabled={downloadingId === item.evidence_id}
                           className="inline-flex items-center gap-2 bg-[#e1f2ef] hover:bg-[#cce9e4] text-[#087e83] px-3 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-50"
@@ -900,7 +1076,7 @@ function EvidenceManagement() {
                             <Download size={15} />
                           )}
                           {downloadingId === item.evidence_id ? "Checking..." : "Download"}
-                        </button>
+                        </button>}
                       </div>
 
                     </td>
@@ -1001,13 +1177,22 @@ function EvidenceManagement() {
                               <p className="mt-2 break-all text-sm font-semibold text-[#14243a]">{version.original_filename}</p>
                               <p className="mt-1 text-xs text-[#64748b]">Uploaded by {version.uploaded_by || "—"}</p>
                               <p className="mt-1 text-xs text-[#84909f]">{formatDate(version.uploaded_at)} · {formatFileSize(version.file_size)}</p>
+                              <p className="mt-1 text-xs font-semibold">
+                                {versionIntegrityStatuses[version.version_id] === "VERIFIED" ? (
+                                  <span className="text-[#087e83]">Integrity: Verified</span>
+                                ) : versionIntegrityStatuses[version.version_id] === "TAMPERED" ? (
+                                  <span className="text-[#a12b3c]">Integrity: Tampered</span>
+                                ) : (
+                                  <span className="text-[#84909f]">Integrity: Unverified</span>
+                                )}
+                              </p>
                               {version.change_description && (
                                 <p className="mt-2 whitespace-pre-wrap break-words text-sm text-[#475569]">{version.change_description}</p>
                               )}
                             </div>
                           </div>
                           <div className="flex shrink-0 flex-wrap gap-2">
-                            <button
+                            {canVerify && <button
                               type="button"
                               onClick={() => handleVerifyVersion(version)}
                               disabled={Boolean(versionBusyId)}
@@ -1015,7 +1200,7 @@ function EvidenceManagement() {
                             >
                               {versionBusyId === `verify-${version.version_id}` ? <RefreshCw size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
                               Verify
-                            </button>
+                            </button>}
                             <button
                               type="button"
                               onClick={() => handleVersionDownload(version)}
@@ -1037,7 +1222,7 @@ function EvidenceManagement() {
                 )}
               </div>
 
-              <form onSubmit={handleVersionUpload} className="rounded-xl border border-[#d5e7e3] bg-white p-4 sm:p-5">
+              {hasPermission(currentUser, "evidence.upload") && <form onSubmit={handleVersionUpload} className="rounded-xl border border-[#d5e7e3] bg-white p-4 sm:p-5">
                 <div className="mb-4 flex items-center gap-3">
                   <div className="rounded-lg bg-[#e1f2ef] p-2.5 text-[#087e83]"><Upload size={19} /></div>
                   <div>
@@ -1073,7 +1258,7 @@ function EvidenceManagement() {
                     {versionUploading ? "Uploading version..." : "Upload new version"}
                   </button>
                 </div>
-              </form>
+              </form>}
 
               <div className="flex items-start gap-2 rounded-xl border border-[#eadbb6] bg-[#f8f3e7] p-3 text-xs leading-relaxed text-[#786b50]">
                 <ShieldAlert size={16} className="mt-0.5 shrink-0" />
@@ -1081,6 +1266,43 @@ function EvidenceManagement() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {retentionEvidence && canManageRetention && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#101b2b]/60 p-4">
+          <form onSubmit={saveRetention} className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-[#14243a]">Retention & Legal Hold</h3>
+                <p className="mt-1 text-sm text-[#64748b]">{retentionEvidence.original_filename}</p>
+              </div>
+              <button type="button" onClick={() => setRetentionEvidence(null)} className="text-sm text-[#64748b] hover:text-[#14243a]">Close</button>
+            </div>
+            <label className="block text-sm text-[#475569]">
+              Retain through
+              <input
+                type="date"
+                value={retentionUntil}
+                onChange={(event) => setRetentionUntil(event.target.value)}
+                className="mt-2 block w-full rounded-xl border border-[#e5e1d8] px-3 py-2.5"
+              />
+              <span className="mt-1 block text-xs text-[#84909f]">Leave blank to remove the retention date.</span>
+            </label>
+            <label className="flex items-center gap-3 rounded-xl border border-[#e5e1d8] p-4 text-sm font-semibold text-[#14243a]">
+              <input type="checkbox" checked={legalHold} onChange={(event) => setLegalHold(event.target.checked)} />
+              Active legal hold
+            </label>
+            <p className="text-xs text-[#84909f]">
+              Active retention or a legal hold blocks new evidence versions on the server.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setRetentionEvidence(null)} className="rounded-xl border border-[#e5e1d8] px-4 py-2.5 text-sm">Cancel</button>
+              <button type="submit" disabled={retentionBusy} className="rounded-xl bg-[#087e83] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+                {retentionBusy ? "Saving..." : "Save controls"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

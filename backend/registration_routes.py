@@ -18,6 +18,7 @@ from rbac_models import (
 )
 from auth import hash_password
 from dependencies import get_current_user
+from rbac_service import user_has_role_permission
 
 from email_verification_service import (
     issue_email_verification_code,
@@ -76,11 +77,19 @@ class EmailVerificationResend(BaseModel):
 # COMMON HELPERS
 # ==========================================================
 
-def require_super_administrator(current_user: dict):
-    if "super_administrator" not in current_user.get("roles", []):
+def require_permission(db: Session, current_user: dict, permission_key: str):
+    """P1: enforce seeded users.* RBAC permissions (not role slugs).
+
+    Super Administrator holds all permissions; System Administrator
+    holds users.* by seed and may therefore review registrations,
+    but PUBLIC_FORBIDDEN_ROLES still blocks assigning privileged
+    roles through public registration approval.
+    """
+    email = current_user.get("email")
+    if not email or not user_has_role_permission(db, email, permission_key):
         raise HTTPException(
             status_code=403,
-            detail="Only the Super Administrator can manage registration requests.",
+            detail=f"Permission required: {permission_key}",
         )
 
 
@@ -501,7 +510,7 @@ def get_pending_registrations(
     db: Session = Depends(get_db),
 ):
 
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.view")
 
     requests = (
         db.query(RegistrationRequest, User, Role, Department)
@@ -557,7 +566,7 @@ def approve_registration(
     db: Session = Depends(get_db),
 ):
 
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.create")
 
     registration = (
         db.query(RegistrationRequest)
@@ -727,7 +736,7 @@ def reject_registration(
     db: Session = Depends(get_db),
 ):
 
-    require_super_administrator(current_user)
+    require_permission(db, current_user, "users.update")
 
     registration = (
         db.query(RegistrationRequest)

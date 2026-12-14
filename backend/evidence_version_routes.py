@@ -39,6 +39,7 @@ from evidence_storage_service import (
     new_storage_key,
     store_local_upload,
 )
+from evidence_routes import require_evidence_mutable
 
 from evidence_encryption_service import read_evidence_plaintext
 
@@ -208,7 +209,17 @@ def read_verified_version(
         file_path = resolve_version_path(version)
         plaintext = read_evidence_plaintext(file_path)
 
-    except HTTPException:
+    except HTTPException as error:
+        if error.status_code == 404:
+            create_version_audit(
+                db,
+                current_user,
+                evidence,
+                "INTEGRITY_FAILED",
+                f"Stored version {version.version_number} is missing",
+                request,
+            )
+            db.commit()
         raise
 
     except StorageProviderUnavailable:
@@ -362,6 +373,8 @@ async def upload_evidence_version(
             status_code=403,
             detail="You do not have access to update this evidence",
         )
+
+    require_evidence_mutable(evidence)
 
     if not file.filename:
         raise HTTPException(

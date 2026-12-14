@@ -1,10 +1,14 @@
 
 import json
-from datetime import datetime, timezone
+import csv
+import io
+from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from fastapi.responses import Response
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -37,6 +41,8 @@ ACTION_DESCRIPTIONS = {
     "EVIDENCE_VIEWED": "Evidence viewed",
     "EVIDENCE_DOWNLOADED": "Evidence downloaded",
     "INTEGRITY_FAILED": "Evidence integrity verification failed",
+    "EVIDENCE_VERSION_INTEGRITY_VERIFIED": "Evidence version integrity verified",
+    "EVIDENCE_RETENTION_UPDATED": "Evidence retention controls updated",
     "FILE_MISSING": "Evidence file missing",
     "CUSTODY_ASSIGNED": "Initial custody assigned",
     "CUSTODY_TRANSFER_REQUESTED": "Custody transfer requested",
@@ -44,6 +50,27 @@ ACTION_DESCRIPTIONS = {
     "CUSTODY_TRANSFER_REJECTED": "Custody transfer rejected",
     "CUSTODY_TRANSFER_CANCELLED": "Custody transfer cancelled",
 }
+
+
+def event_matches_filters(event, action, date_from, date_to):
+    if action and action.casefold() not in event["action"].casefold():
+        return False
+    timestamp = event.get("created_at")
+    if not timestamp:
+        return not date_from and not date_to
+    event_time = datetime.fromisoformat(timestamp)
+    if event_time.tzinfo is None:
+        event_time = event_time.replace(tzinfo=timezone.utc)
+    if date_from and event_time.date() < date_from:
+        return False
+    if date_to and event_time.date() > date_to:
+        return False
+    return True
+
+
+def csv_safe(value):
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
 # ============================================================
@@ -807,6 +834,10 @@ def cancel_custody_transfer(
                 detail="Only pending transfer requests can be cancelled.",
             )
 
+        # P1: cancelling is a custody-transfer operation and must satisfy
+        # the same permission as requesting/accepting a transfer.
+        require_permission(db, actor_email, "evidence.transfer")
+
         evidence = (
             db.query(Evidence)
             .filter(
@@ -876,9 +907,129 @@ def cancel_custody_transfer(
 # GET CHAIN OF CUSTODY HISTORY
 # ============================================================
 
+@router.get("/")
+def list_custody_evidence(
+    search: str | None = Query(default=None, max_length=200),
+    case_id: str | None = Query(default=None, max_length=20),
+    department_id: str | None = Query(default=None, max_length=36),
+    status: str | None = Query(default=None, max_length=30),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    email = current_user.get("email")
+    if not email or not user_has_role_permission(db, email, "custody.view"):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission required: custody.view",
+        )
+    if date_from and date_to and date_to < date_from:
+        raise HTTPException(
+            status_code=422,
+            detail="date_to must be on or after date_from.",
+        )
+    query = db.query(Evidence).join(Case, Case.case_id == Evidence.case_id)
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                Evidence.original_filename.ilike(term),
+                Evidence.evidence_id.ilike(term),
+                Evidence.case_id.ilike(term),
+            )
+        )
+    if case_id:
+        query = query.filter(Evidence.case_id == case_id.strip())
+    if department_id:
+        query = query.filter(Case.department_id == department_id.strip())
+    if status:
+        query = query.filter(Evidence.status.ilike(status.strip()))
+    if date_from:
+        query = query.filter(
+            Evidence.uploaded_at
+            >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        )
+    if date_to:
+        query = query.filter(
+            Evidence.uploaded_at
+            < datetime.combine(
+                date_to + timedelta(days=1),
+                time.min,
+                tzinfo=timezone.utc,
+            )
+        )
+    records = query.order_by(Evidence.uploaded_at.desc()).all()
+    visible = [
+        item for item in records
+        if user_can_access_evidence(db, email, "custody.view", item)
+    ]
+    return {
+        "items": [
+            {
+                "evidence_id": item.evidence_id,
+                "case_id": item.case_id,
+                "original_filename": item.original_filename,
+                "file_size": item.file_size,
+                "status": item.status,
+                "uploaded_at": item.uploaded_at.isoformat()
+                if item.uploaded_at else None,
+            }
+            for item in visible
+        ],
+        "total": len(visible),
+    }
+
+
+@router.get("/{evidence_id}/export.csv")
+def export_chain_of_custody(
+    evidence_id: str,
+    action: str | None = Query(default=None, max_length=50),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    report = get_chain_of_custody(
+        evidence_id=evidence_id,
+        action=action,
+        date_from=date_from,
+        date_to=date_to,
+        db=db,
+        current_user=current_user,
+    )
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(
+        ("evidence_id", "case_id", "event_id", "action", "actor_email",
+         "created_at", "details", "source")
+    )
+    for event in report["events"]:
+        writer.writerow(csv_safe(value) for value in (
+            evidence_id,
+            report["evidence"]["case_id"],
+            event["event_id"],
+            event["action"],
+            event["actor_email"],
+            event["created_at"],
+            event["details"],
+            event["source"],
+        ))
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="chain-of-custody.csv"'
+        },
+    )
+
+
 @router.get("/{evidence_id}")
 def get_chain_of_custody(
     evidence_id: str,
+    action: str | None = Query(default=None, max_length=50),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
@@ -888,6 +1039,20 @@ def get_chain_of_custody(
         raise HTTPException(
             status_code=401,
             detail="Authenticated user email is missing",
+        )
+    if date_from and date_to and date_to < date_from:
+        raise HTTPException(
+            status_code=422,
+            detail="date_to must be on or after date_from.",
+        )
+
+    # P1: custody history requires the custody.view permission itself
+    # (checked before existence so unauthorized roles get 403, not 404),
+    # then the usual per-evidence scope check with the same permission.
+    if not user_has_role_permission(db, email, "custody.view"):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission required: custody.view",
         )
 
     evidence = (
@@ -905,7 +1070,7 @@ def get_chain_of_custody(
     if not user_can_access_evidence(
         db,
         email,
-        "evidence.view",
+        "custody.view",
         evidence,
     ):
         raise HTTPException(
@@ -984,8 +1149,15 @@ def get_chain_of_custody(
         )
 
     events.sort(key=event_sort_key)
+    events = [
+        event for event in events
+        if event_matches_filters(event, action, date_from, date_to)
+    ]
 
     custody = get_current_custody(db, evidence_id)
+    retention_until = evidence.retention_until
+    if retention_until and retention_until.tzinfo is None:
+        retention_until = retention_until.replace(tzinfo=timezone.utc)
 
     transfers = (
         db.query(EvidenceCustodyTransfer)
@@ -1012,6 +1184,14 @@ def get_chain_of_custody(
                 if evidence.uploaded_at else None
             ),
             "status": evidence.status,
+            "legal_hold": bool(evidence.legal_hold),
+            "retention_until": (
+                evidence.retention_until.isoformat()
+                if evidence.retention_until else None
+            ),
+            "retention_active": bool(
+                retention_until and retention_until > datetime.now(timezone.utc)
+            ),
         },
         "current_custody": (
             {

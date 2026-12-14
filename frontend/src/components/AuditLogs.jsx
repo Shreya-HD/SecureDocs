@@ -11,6 +11,8 @@ import {
   Clock,
   User,
   FileText,
+  Download,
+  Printer,
 } from "lucide-react";
 
 import api from "../api";
@@ -38,26 +40,35 @@ function AuditLogs() {
   const [action, setAction] = useState("");
   const [caseId, setCaseId] = useState("");
   const [evidenceId, setEvidenceId] = useState("");
+  const [departmentId, setDepartmentId] = useState("");
+  const [search, setSearch] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  function filterParams(currentOffset = 0) {
+    const params = { limit: PAGE_SIZE, offset: currentOffset };
+    if (actor.trim()) params.actor_email = actor.trim();
+    if (action.trim()) params.action = action.trim();
+    if (caseId.trim()) params.case_id = caseId.trim();
+    if (evidenceId.trim()) params.evidence_id = evidenceId.trim();
+    if (departmentId.trim()) params.department_id = departmentId.trim();
+    if (search.trim()) params.search = search.trim();
+    if (dateFrom) params.date_from = dateFrom;
+    if (dateTo) params.date_to = dateTo;
+    return params;
+  }
 
   async function loadAuditLogs(currentOffset = offset) {
     setLoading(true);
     setError("");
 
     try {
-      const params = {
-        limit: PAGE_SIZE,
-        offset: currentOffset,
-      };
-
-      if (actor.trim()) params.actor_email = actor.trim();
-      if (action.trim()) params.action = action.trim();
-      if (caseId.trim()) params.case_id = caseId.trim();
-      if (evidenceId.trim()) params.evidence_id = evidenceId.trim();
-
-      const response = await api.get("/audit-logs/", { params });
+      const response = await api.get("/audit-logs/", {
+        params: filterParams(currentOffset),
+      });
 
       setRecords(response.data.items || []);
       setTotal(response.data.total || 0);
@@ -95,6 +106,10 @@ function AuditLogs() {
     setAction("");
     setCaseId("");
     setEvidenceId("");
+    setDepartmentId("");
+    setSearch("");
+    setDateFrom("");
+    setDateTo("");
     setOffset(0);
 
     setLoading(true);
@@ -119,6 +134,24 @@ function AuditLogs() {
         );
       })
       .finally(() => setLoading(false));
+  }
+
+  async function exportAuditLogs() {
+    setError("");
+    try {
+      const response = await api.get("/audit-logs/export.csv", {
+        params: filterParams(0),
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "audit-logs.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.response?.data?.detail || "Unable to export audit logs.");
+    }
   }
 
   const firstRecord = total === 0 ? 0 : offset + 1;
@@ -147,14 +180,22 @@ function AuditLogs() {
           </p>
         </div>
 
-        <button
-          onClick={() => loadAuditLogs(offset)}
-          disabled={loading}
-          className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] disabled:opacity-50 text-white px-5 py-3 rounded-xl text-sm font-semibold shadow-md transition"
-        >
-          <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
-          Refresh Records
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={exportAuditLogs} className="inline-flex items-center gap-2 bg-[#e1f2ef] text-[#087e83] px-4 py-3 rounded-xl text-sm font-semibold">
+            <Download size={16} /> Export CSV
+          </button>
+          <button onClick={() => window.print()} className="inline-flex items-center gap-2 border border-[#dcd8cd] bg-white px-4 py-3 rounded-xl text-sm font-semibold">
+            <Printer size={16} /> Print report
+          </button>
+          <button
+            onClick={() => loadAuditLogs(offset)}
+            disabled={loading}
+            className="flex items-center justify-center gap-2 bg-[#087e83] hover:bg-[#06696d] disabled:opacity-50 text-white px-5 py-3 rounded-xl text-sm font-semibold shadow-md transition"
+          >
+            <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
+            Refresh Records
+          </button>
+        </div>
       </div>
 
       {/* SUMMARY */}
@@ -284,6 +325,23 @@ function AuditLogs() {
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-[#64748b] mb-2">Department ID</label>
+              <input value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} placeholder="Filter department" className="w-full border border-[#e5e1d8] rounded-xl px-4 py-3 text-sm outline-none focus:border-[#087e83]" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#64748b] mb-2">Search details</label>
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search action/details/IDs" className="w-full border border-[#e5e1d8] rounded-xl px-4 py-3 text-sm outline-none focus:border-[#087e83]" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#64748b] mb-2">Date from</label>
+              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-full border border-[#e5e1d8] rounded-xl px-4 py-3 text-sm outline-none focus:border-[#087e83]" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#64748b] mb-2">Date to</label>
+              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-full border border-[#e5e1d8] rounded-xl px-4 py-3 text-sm outline-none focus:border-[#087e83]" />
+            </div>
+
           </div>
 
           <div className="flex flex-wrap gap-3 mt-5">
@@ -305,6 +363,27 @@ function AuditLogs() {
             </button>
           </div>
         </form>
+      </div>
+
+      <div className="print-report hidden">
+        <h1>Audit Activity Report</h1>
+        <p>Generated {new Date().toLocaleString()} · Showing {firstRecord}–{lastRecord} of {total} matching record(s)</p>
+        <p>Filters: {[actor && `actor=${actor}`, action && `action=${action}`, caseId && `case=${caseId}`, departmentId && `department=${departmentId}`, dateFrom && `from=${dateFrom}`, dateTo && `to=${dateTo}`].filter(Boolean).join(" · ") || "None"}</p>
+        <table>
+          <thead><tr><th>Date</th><th>Actor</th><th>Action</th><th>Case</th><th>Evidence</th><th>Details</th></tr></thead>
+          <tbody>
+            {records.map((record) => (
+              <tr key={record.audit_id}>
+                <td>{formatDate(record.created_at)}</td>
+                <td>{record.actor_email || "System / Unknown"}</td>
+                <td>{record.action}</td>
+                <td>{record.case_id || "—"}</td>
+                <td>{record.evidence_id || "—"}</td>
+                <td>{record.details || ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
 
       {/* ERROR */}
