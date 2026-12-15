@@ -21,6 +21,7 @@ from auth import hash_password
 from auth_rate_limit import consume_auth_attempt, clear_auth_attempts
 from dependencies import get_current_user
 from rbac_service import user_has_role_permission
+from rbac_service import get_user_role_slugs
 
 from email_verification_service import (
     issue_email_verification_code,
@@ -36,6 +37,10 @@ router = APIRouter(tags=["User Registration"])
 PUBLIC_FORBIDDEN_ROLES = {
     "super_administrator",
     "system_administrator",
+}
+
+PRIVILEGED_ROLES = PUBLIC_FORBIDDEN_ROLES | {
+    "department_head",
 }
 
 
@@ -145,6 +150,69 @@ def write_registration_audit(
 
 def get_client_ip(request: Request):
     return request.client.host if request.client else None
+
+
+def get_active_department_ids(db: Session, email: str) -> set[str]:
+    return {
+        row[0]
+        for row in (
+            db.query(UserDepartment.department_id)
+            .join(
+                Department,
+                Department.department_id == UserDepartment.department_id,
+            )
+            .filter(
+                UserDepartment.user_email == email,
+                Department.is_active.is_(True),
+            )
+            .all()
+        )
+    }
+
+
+def registration_review_scope(
+    db: Session,
+    current_user: dict,
+    role: Role,
+    department: Department,
+) -> str:
+    actor_email = get_actor_email(current_user)
+    actor_roles = set(get_user_role_slugs(db, actor_email))
+
+    if "super_administrator" in actor_roles:
+        if role.slug != "department_head":
+            raise HTTPException(
+                status_code=403,
+                detail="The Super Administrator reviews Department Head appointments only.",
+            )
+        return "super_administrator"
+
+    if "system_administrator" in actor_roles:
+        if role.slug in PRIVILEGED_ROLES:
+            raise HTTPException(
+                status_code=403,
+                detail="This privileged role can only be appointed by the Super Administrator.",
+            )
+        return "system_administrator"
+
+    if "department_head" in actor_roles:
+        if role.slug in PRIVILEGED_ROLES:
+            raise HTTPException(
+                status_code=403,
+                detail="Department Heads may approve non-administrator department roles only.",
+            )
+        assigned_department_ids = get_active_department_ids(db, actor_email)
+        if department.department_id not in assigned_department_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Registration review is limited to your assigned department.",
+            )
+        return "department_head"
+
+    raise HTTPException(
+        status_code=403,
+        detail="Permission required: registration review",
+    )
 
 
 # ==========================================================
@@ -581,8 +649,10 @@ def get_pending_registrations(
 ):
 
     require_permission(db, current_user, "users.view")
+    actor_email = get_actor_email(current_user)
+    actor_roles = set(get_user_role_slugs(db, actor_email))
 
-    requests = (
+    requests_query = (
         db.query(RegistrationRequest, User, Role, Department)
         .join(User, User.email == RegistrationRequest.user_email)
         .join(Role, Role.role_id == RegistrationRequest.requested_role_id)
@@ -592,6 +662,26 @@ def get_pending_registrations(
             == RegistrationRequest.requested_department_id,
         )
         .filter(RegistrationRequest.status == "pending")
+    )
+
+    if "super_administrator" in actor_roles:
+        requests_query = requests_query.filter(Role.slug == "department_head")
+    elif "system_administrator" in actor_roles:
+        requests_query = requests_query.filter(~Role.slug.in_(PRIVILEGED_ROLES))
+    elif "department_head" in actor_roles:
+        department_ids = get_active_department_ids(db, actor_email)
+        if not department_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Department Head account has no active department assignment.",
+            )
+        requests_query = requests_query.filter(
+            RegistrationRequest.requested_department_id.in_(department_ids),
+            ~Role.slug.in_(PRIVILEGED_ROLES),
+        )
+
+    requests = (
+        requests_query
         .order_by(RegistrationRequest.created_at.asc())
         .all()
     )
@@ -705,13 +795,45 @@ def approve_registration(
             ),
         )
 
-    if role.slug in PUBLIC_FORBIDDEN_ROLES:
+    review_scope = registration_review_scope(
+        db,
+        current_user,
+        role,
+        department,
+    )
+
+    existing_user_roles = set(get_user_role_slugs(db, user.email))
+    existing_department_ids = get_active_department_ids(db, user.email)
+    if role.slug == "department_head" and existing_user_roles.intersection(
+        {"super_administrator", "system_administrator"}
+    ):
         raise HTTPException(
             status_code=403,
-            detail="This role cannot be assigned through public registration.",
+            detail="Administrator accounts cannot be converted into Department Heads.",
         )
+    if review_scope == "department_head":
+        if existing_user_roles.intersection(PRIVILEGED_ROLES):
+            raise HTTPException(
+                status_code=403,
+                detail="Department Heads cannot approve registrations for privileged accounts.",
+            )
+        if existing_department_ids and existing_department_ids != {
+            department.department_id
+        }:
+            raise HTTPException(
+                status_code=403,
+                detail="Registration user is assigned outside your department.",
+            )
+
+    if role.slug == "department_head":
+        db.query(UserDepartment).filter(
+            UserDepartment.user_email == user.email
+        ).delete(synchronize_session=False)
 
     actor_email = get_actor_email(current_user)
+    db.query(UserRole).filter(
+        UserRole.user_email == user.email
+    ).delete(synchronize_session=False)
 
     existing_role = (
         db.query(UserRole)
@@ -723,14 +845,12 @@ def approve_registration(
     )
 
     if not existing_role:
-        db.add(
-            UserRole(
-                user_email=user.email,
-                role_id=role.role_id,
-                assigned_by_email=actor_email,
-                assigned_at=datetime.now(timezone.utc),
-            )
-        )
+        db.add(UserRole(
+            user_email=user.email,
+            role_id=role.role_id,
+            assigned_by_email=actor_email,
+            assigned_at=datetime.now(timezone.utc),
+        ))
 
     existing_department = (
         db.query(UserDepartment)
@@ -750,15 +870,20 @@ def approve_registration(
                 assigned_at=datetime.now(timezone.utc),
             )
         )
+    elif role.slug == "department_head":
+        existing_department.is_primary = True
 
     # Maintain legacy role compatibility.
     user.role = LEGACY_ROLE_MAP.get(role.slug, role.slug)
     user.employee_id = registration.employee_id
     user.is_active = True
+    user.token_version += 1
 
     registration.status = "approved"
     registration.reviewed_by_email = actor_email
-    registration.review_comments = "Approved by Super Administrator."
+    registration.review_comments = (
+        f"Approved by {review_scope.replace('_', ' ').title()}."
+    )
     registration.reviewed_at = datetime.now(timezone.utc)
 
     write_registration_audit(
@@ -769,7 +894,8 @@ def approve_registration(
         details=(
             f"Registration request {registration.request_id} approved. "
             f"User: {user.email}; role: {role.slug}; "
-            f"department: {department.code}."
+            f"department: {department.code}; "
+            f"actor: {actor_email} ({review_scope})."
         ),
     )
 
@@ -832,6 +958,30 @@ def reject_registration(
             detail="This registration request has already been reviewed.",
         )
 
+    role = (
+        db.query(Role)
+        .filter(Role.role_id == registration.requested_role_id)
+        .first()
+    )
+    department = (
+        db.query(Department)
+        .filter(
+            Department.department_id == registration.requested_department_id
+        )
+        .first()
+    )
+    if not role or not department:
+        raise HTTPException(
+            status_code=409,
+            detail="The requested role or department is unavailable.",
+        )
+    review_scope = registration_review_scope(
+        db,
+        current_user,
+        role,
+        department,
+    )
+
     actor_email = get_actor_email(current_user)
 
     registration.status = "rejected"
@@ -847,7 +997,8 @@ def reject_registration(
         details=(
             f"Registration request {registration.request_id} rejected. "
             f"User: {registration.user_email}. "
-            f"Reason: {payload.comments.strip()}."
+            f"Department: {department.code}; actor: {actor_email} "
+            f"({review_scope}). Reason: {payload.comments.strip()}."
         ),
     )
 

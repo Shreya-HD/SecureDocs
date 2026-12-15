@@ -133,6 +133,25 @@ The seed creates one account for each active role, distributed across all 14 dep
 | `demo.role.evidence_review_officer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Evidence Review Officer | `DEV-ERVD-EVIDENCE_REVIEW_OFFICER` | Evidence Review & Verification (ERVD) |
 | `demo.role.read_only_viewer@securedocs.dev` | `DEV_DEMO_ACCOUNT_PASSWORD` | Read-Only Viewer | `DEV-HRD-READ_ONLY_VIEWER` | Human Resources Investigations (HRD) |
 
+Each department also receives its own active Department Head account. All use the same local `DEV_DEMO_ACCOUNT_PASSWORD`; these dedicated accounts are assigned only to the department shown.
+
+| Email | Employee ID | Department |
+| --- | --- | --- |
+| `demo.adm.head@securedocs.dev` | `DEV-ADM-DEPARTMENT-HEAD` | Administration (ADM) |
+| `demo.inv.head@securedocs.dev` | `DEV-INV-DEPARTMENT-HEAD` | Investigation (INV) |
+| `demo.ecd.head@securedocs.dev` | `DEV-ECD-DEPARTMENT-HEAD` | Evidence Collection (ECD) |
+| `demo.ecsd.head@securedocs.dev` | `DEV-ECSD-DEPARTMENT-HEAD` | Evidence Custody & Storage (ECSD) |
+| `demo.dfd.head@securedocs.dev` | `DEV-DFD-DEPARTMENT-HEAD` | Digital Forensics (DFD) |
+| `demo.cid.head@securedocs.dev` | `DEV-CID-DEPARTMENT-HEAD` | Cybercrime Investigation (CID) |
+| `demo.ird.head@securedocs.dev` | `DEV-IRD-DEPARTMENT-HEAD` | Incident Response (IRD) |
+| `demo.lad.head@securedocs.dev` | `DEV-LAD-DEPARTMENT-HEAD` | Legal Affairs (LAD) |
+| `demo.jrd.head@securedocs.dev` | `DEV-JRD-DEPARTMENT-HEAD` | Judicial Review (JRD) |
+| `demo.acd.head@securedocs.dev` | `DEV-ACD-DEPARTMENT-HEAD` | Audit & Compliance (ACD) |
+| `demo.dpd.head@securedocs.dev` | `DEV-DPD-DEPARTMENT-HEAD` | Data Protection & Privacy (DPD) |
+| `demo.ervd.head@securedocs.dev` | `DEV-ERVD-DEPARTMENT-HEAD` | Evidence Review & Verification (ERVD) |
+| `demo.fiv.head@securedocs.dev` | `DEV-FIV-DEPARTMENT-HEAD` | Financial Integrity & Vigilance (FIV) |
+| `demo.hrd.head@securedocs.dev` | `DEV-HRD-DEPARTMENT-HEAD` | Human Resources Investigations (HRD) |
+
 Case owners, custodians, and the additional legal-department access requester are also active users. They use the same local `DEV_DEMO_ACCOUNT_PASSWORD`.
 
 | Email | Password | Role | Employee ID | Department |
@@ -166,7 +185,8 @@ The primary `superadmin@securedocs.dev` account retains its existing `DEV_SUPER_
 - Required employee ID and optional proof reference on registration requests, visible to approvers and retained on approved user accounts.
 - Settings with an authenticated user's profile, assigned roles/departments, and effective permissions; non-secret system status is limited to users with `settings.view`.
 - Authenticated password changes with current-password verification and strength requirements, plus generic-response forgotten-password resets using email OTP.
-- Department and case-scoped RBAC, assignments, and expiring, exact-scope access requests with approval and revocation.
+- Department and case-scoped RBAC, assignments, and expiring, exact-scope access requests with approval and revocation. Super Administrators can override departmental membership/authority checks for access-request decisions; the override role is recorded in Audit Logs.
+- Per-department user lifecycle administration: Department Heads see and manage officers assigned exclusively to their own department, including verified registration approvals, role assignments, and activation/deactivation. Privileged roles and cross-department targets are rejected by the API. Only the Super Administrator can appoint Department Heads; System Administrators retain global user visibility and cannot appoint or manage Department Heads.
 - Audited case status transitions using the existing title-case statuses: Open → Active / Under Investigation / Closed; Active ↔ Under Investigation; Active / Under Investigation → Closed; Closed → Active / Archived; Archived is terminal. Case updates require `cases.update`; closing or archiving also requires `cases.close`. Closed and archived cases reject new evidence and versions at the API.
 - Encrypted evidence storage, SHA-256 integrity verification, immutable version history, and audit events for integrity outcomes.
 - HMAC-SHA256 evidence/document signatures with version-specific signing, optional approval notes and purpose, RBAC-scoped listing and verification, and audit events for signature creation, verification, and denied or failed signing attempts.
@@ -195,3 +215,5 @@ Registration requests must verify the email OTP before they can be approved. Log
 The settings system-status response reports the selected provider, whether its configuration is ready, and the SMTP transport mode; it does not return SMTP hosts, usernames, or credentials. Copy the placeholders in `backend/.env.example` into a local `.env` and replace them with values issued for your mail account. Never commit SMTP credentials.
 
 The P5-B Alembic migration `20261214_auth_security` adds `users.token_version` (existing accounts start at version 0) and the indexed `auth_rate_limit_events` table, which stores keyed hashes rather than raw email/IP rate-limit identifiers. The additive `20261214_employee_login_otp` migration adds nullable `employee_id` columns to existing user and registration records, adds optional `registration_requests.proof_reference`, and expands the OTP-purpose constraint to include login challenges. Apply migrations with `alembic upgrade head`; existing rows remain compatible, and existing version-0 JWTs remain valid until a password change/reset or explicit session revocation. `POST /auth/login` and the existing `/login` alias now return only a short-lived OTP challenge; `POST /auth/login/verify-otp` issues the session token after verification, and `POST /auth/login/resend-otp` supports cooldown-limited resends. Authenticated entry points remain `POST /auth/logout` and `POST /auth/revoke-sessions`; existing `/registration/verify-email` and `/registration/resend-code` routes remain supported, with `/auth/verify-email` and `/auth/resend-otp` aliases.
+
+The additive `20261216_department_autonomy` migration grants Department Heads the user lifecycle permissions required by the scoped UI. Route-level checks constrain those permissions to their assigned departments and prevent privileged-role changes. Apply it together with the existing migrations using `alembic upgrade head`.

@@ -83,6 +83,15 @@ ROLE_ACCOUNT_DEPARTMENTS = {
     "read_only_viewer": "HRD",
 }
 
+DEPARTMENT_HEAD_ACCOUNTS = tuple(
+    (
+        code,
+        f"demo.{code.lower()}.head@securedocs.dev",
+        f"DEV-{code}-DEPARTMENT-HEAD",
+    )
+    for code, _, _ in DEPARTMENTS
+)
+
 
 DEMO_CASES = (
     {
@@ -703,6 +712,24 @@ def seed_demo_data(
             full_name=f"Demo {role.name}",
             employee_id=f"DEV-{department_code}-{role.slug.upper()}",
             role_slug=role.slug,
+            department=department,
+            password=demo_password,
+        )
+
+    for department_code, email, employee_id in DEPARTMENT_HEAD_ACCOUNTS:
+        department = departments.get(department_code)
+        if not department:
+            raise RuntimeError(
+                f"Demo department not found for department head: "
+                f"{department_code}"
+            )
+        _get_or_create_demo_user(
+            db=db,
+            admin_email=admin_email,
+            email=email,
+            full_name=f"Demo {department_code} Department Head",
+            employee_id=employee_id,
+            role_slug="department_head",
             department=department,
             password=demo_password,
         )

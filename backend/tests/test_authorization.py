@@ -15,8 +15,10 @@ denials and authorized 200s across roles for the P1 gates:
 - case creation requires cases.create + a primary department
 """
 
+import json
+import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -24,13 +26,17 @@ from fastapi.testclient import TestClient
 
 from auth import create_access_token, hash_password
 from database import SessionLocal
-from db_models import AuditLog, Case, CaseAssignment, User
+from db_models import AuditLog, Case, CaseAssignment, Evidence, User
 from main import app
 from rbac_models import (
+    AccessRequest,
+    AccessRequestApproval,
     Department,
     EmailVerificationCode,
+    Permission,
     RegistrationRequest,
     Role,
+    TemporaryAccessGrant,
     UserDepartment,
     UserRole,
 )
@@ -51,8 +57,9 @@ class UserFactory:
     def __init__(self):
         self.emails = []
         self.case_ids = []
+        self.access_request_ids = []
 
-    def make(self, role_slug, with_inv_department=False):
+    def make(self, role_slug, with_inv_department=False, department_code=None):
         email = f"pytest-{role_slug}-{uuid4().hex[:8]}@test.com"
         with SessionLocal() as db:
             role = db.query(Role).filter(Role.slug == role_slug).first()
@@ -68,10 +75,13 @@ class UserFactory:
             )
             db.flush()
             db.add(UserRole(user_email=email, role_id=role.role_id))
-            if with_inv_department:
+            if with_inv_department or department_code:
                 dept = (
                     db.query(Department)
-                    .filter(Department.code == "INV")
+                    .filter(
+                        Department.code
+                        == (department_code or "INV")
+                    )
                     .first()
                 )
                 assert dept is not None, "INV department not seeded"
@@ -91,6 +101,24 @@ class UserFactory:
 
     def cleanup(self):
         with SessionLocal() as db:
+            if self.access_request_ids:
+                for request_id in self.access_request_ids:
+                    db.query(AuditLog).filter(
+                        AuditLog.details.contains(request_id)
+                    ).delete(synchronize_session=False)
+                db.query(TemporaryAccessGrant).filter(
+                    TemporaryAccessGrant.access_request_id.in_(
+                        self.access_request_ids
+                    )
+                ).delete(synchronize_session=False)
+                db.query(AccessRequestApproval).filter(
+                    AccessRequestApproval.request_id.in_(
+                        self.access_request_ids
+                    )
+                ).delete(synchronize_session=False)
+                db.query(AccessRequest).filter(
+                    AccessRequest.request_id.in_(self.access_request_ids)
+                ).delete(synchronize_session=False)
             if self.case_ids:
                 db.query(AuditLog).filter(
                     AuditLog.case_id.in_(self.case_ids)
@@ -162,6 +190,25 @@ def delivered_code(delivered):
     match = re.search(r"\b\d{6}\b", delivered[-1]["text"])
     assert match
     return match.group(0)
+
+
+def create_registration_request(user_email, role_slug, department_code):
+    with SessionLocal() as db:
+        role = db.query(Role).filter(Role.slug == role_slug).one()
+        department = db.query(Department).filter(
+            Department.code == department_code
+        ).one()
+        registration = RegistrationRequest(
+            user_email=user_email,
+            employee_id=f"EMP-{uuid4().hex[:8]}",
+            requested_role_id=role.role_id,
+            requested_department_id=department.department_id,
+            status="pending",
+            email_verified_at=datetime.now(timezone.utc),
+        )
+        db.add(registration)
+        db.commit()
+        return registration.request_id
 
 
 # ----------------------------------------------------------------------
@@ -595,6 +642,177 @@ def test_registration_requires_employee_id_and_returns_proof_to_approvers(
         assert user.is_active is True
 
 
+def test_department_head_manages_registrations_and_officers_in_department(
+    factory,
+):
+    department_head = factory.make(
+        "department_head",
+        department_code="INV",
+    )
+    officer = factory.make(
+        "read_only_viewer",
+        department_code="INV",
+    )
+    request_id = create_registration_request(
+        officer,
+        "investigation_officer",
+        "INV",
+    )
+    headers = factory.headers(department_head)
+
+    pending = client.get("/registration-requests/pending", headers=headers)
+    assert pending.status_code == 200
+    own_request = next(
+        item
+        for item in pending.json()["requests"]
+        if item["request_id"] == request_id
+    )
+    assert own_request["requested_department"]["code"] == "INV"
+
+    approved = client.post(
+        f"/registration-requests/{request_id}/approve",
+        headers=headers,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["role"] == "investigation_officer"
+
+    role_options = client.get("/users/roles", headers=headers)
+    assert role_options.status_code == 200
+    role_slugs = {item["slug"] for item in role_options.json()["roles"]}
+    assert "evidence_custodian" in role_slugs
+    assert not role_slugs.intersection(
+        {
+            "super_administrator",
+            "system_administrator",
+            "department_head",
+        }
+    )
+
+    listed = client.get("/users/", headers=headers)
+    assert listed.status_code == 200
+    listed_officer = next(
+        item for item in listed.json()["users"] if item["email"] == officer
+    )
+    assert listed_officer["managed_by_current_user"] is True
+    assert {item["code"] for item in listed_officer["departments"]} == {"INV"}
+
+    assigned = client.put(
+        f"/users/{officer}/roles",
+        json={"role_slugs": ["evidence_custodian"]},
+        headers=headers,
+    )
+    assert assigned.status_code == 200
+    assert assigned.json()["roles"] == ["evidence_custodian"]
+
+    deactivated = client.patch(
+        f"/users/{officer}/status",
+        json={"is_active": False},
+        headers=headers,
+    )
+    assert deactivated.status_code == 200
+    activated = client.patch(
+        f"/users/{officer}/status",
+        json={"is_active": True},
+        headers=headers,
+    )
+    assert activated.status_code == 200
+
+    with SessionLocal() as db:
+        events = db.query(AuditLog).filter(
+            AuditLog.actor_email == department_head,
+            AuditLog.action.in_(
+                [
+                    "REGISTRATION_APPROVED",
+                    "USER_ROLES_UPDATED",
+                    "USER_STATUS_UPDATED",
+                ]
+            ),
+        ).all()
+    assert len(events) == 4
+    assert all(officer in event.details for event in events)
+    assert all("INV" in event.details for event in events)
+
+
+def test_department_head_cannot_cross_departments_or_grant_privileged_roles(
+    factory,
+):
+    department_head = factory.make(
+        "department_head",
+        department_code="INV",
+    )
+    local_officer = factory.make(
+        "investigation_officer",
+        department_code="INV",
+    )
+    other_officer = factory.make(
+        "investigation_officer",
+        department_code="DFD",
+    )
+    other_request_user = factory.make(
+        "read_only_viewer",
+        department_code="DFD",
+    )
+    other_request_id = create_registration_request(
+        other_request_user,
+        "investigation_officer",
+        "DFD",
+    )
+    head_request_user = factory.make(
+        "read_only_viewer",
+        department_code="INV",
+    )
+    head_request_id = create_registration_request(
+        head_request_user,
+        "department_head",
+        "INV",
+    )
+    headers = factory.headers(department_head)
+
+    pending = client.get("/registration-requests/pending", headers=headers)
+    assert pending.status_code == 200
+    visible_ids = {
+        item["request_id"] for item in pending.json()["requests"]
+    }
+    assert other_request_id not in visible_ids
+
+    assert client.post(
+        f"/registration-requests/{other_request_id}/approve",
+        headers=headers,
+    ).status_code == 403
+    assert client.post(
+        f"/registration-requests/{head_request_id}/approve",
+        headers=headers,
+    ).status_code == 403
+    assert client.post(
+        f"/registration-requests/{head_request_id}/reject",
+        json={"comments": "Reserved for Super Admin."},
+        headers=headers,
+    ).status_code == 403
+
+    assert client.patch(
+        f"/users/{other_officer}/status",
+        json={"is_active": False},
+        headers=headers,
+    ).status_code == 403
+    assert client.put(
+        f"/users/{other_officer}/roles",
+        json={"role_slugs": ["evidence_custodian"]},
+        headers=headers,
+    ).status_code == 403
+
+    for privileged_role in (
+        "super_administrator",
+        "system_administrator",
+        "department_head",
+    ):
+        response = client.put(
+            f"/users/{local_officer}/roles",
+            json={"role_slugs": [privileged_role]},
+            headers=headers,
+        )
+        assert response.status_code == 403
+
+
 def test_login_requires_otp_before_issuing_access_token(factory, monkeypatch):
     delivered = capture_otp_delivery(monkeypatch)
     user = factory.make("investigation_officer")
@@ -904,6 +1122,100 @@ def test_access_grant_listing_requires_review_permission(factory):
     )
     assert allowed.status_code == 200
     assert isinstance(allowed.json()["items"], list)
+
+
+def test_super_administrator_can_approve_cross_department_evidence_access(
+    factory,
+):
+    requester = factory.make(
+        "investigation_officer",
+        department_code="LAD",
+    )
+    request_id = str(uuid4())
+
+    with SessionLocal() as db:
+        evidence = db.query(Evidence).filter(
+            Evidence.evidence_id == "DEMO-EVD-CID-001"
+        ).one()
+        case = db.query(Case).filter(Case.case_id == evidence.case_id).one()
+        permission = db.query(Permission).filter(
+            Permission.permission_key == "evidence.view"
+        ).one()
+        now = datetime.now(timezone.utc)
+        db.add(
+            AccessRequest(
+                request_id=request_id,
+                requester_email=requester,
+                permission_id=permission.permission_id,
+                scope_type="evidence",
+                scope_id=evidence.evidence_id,
+                reason="Fictional cross-department evidence review.",
+                requested_starts_at=now,
+                requested_expires_at=now + timedelta(days=365),
+                status="pending",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.add(
+            AccessRequestApproval(
+                request_id=request_id,
+                department_id=case.department_id,
+                decision="pending",
+                created_at=now,
+            )
+        )
+        db.commit()
+    factory.access_request_ids.append(request_id)
+
+    headers = super_headers()
+    queue = client.get(
+        "/access-requests/review-queue",
+        headers=headers,
+    )
+    assert queue.status_code == 200
+    assert request_id in {
+        item["request_id"] for item in queue.json()
+    }
+
+    approved = client.post(
+        f"/access-requests/{request_id}/approve",
+        json={"comments": "Super Administrator cross-department override."},
+        headers=headers,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    issued_grants = client.get(
+        "/access-requests/grants",
+        headers=headers,
+    )
+    assert issued_grants.status_code == 200
+    with SessionLocal() as db:
+        grant = db.query(TemporaryAccessGrant).filter(
+            TemporaryAccessGrant.access_request_id == request_id
+        ).one()
+        request_record = db.query(AccessRequest).filter(
+            AccessRequest.request_id == request_id
+        ).one()
+        audit_events = db.query(AuditLog).filter(
+            AuditLog.actor_email == os.getenv("DEV_SUPER_ADMIN_EMAIL"),
+            AuditLog.action.in_(
+                ["ACCESS_REQUEST_APPROVED", "TEMPORARY_ACCESS_GRANTED"]
+            ),
+            AuditLog.details.contains(request_id),
+        ).all()
+
+    assert request_record.status == "approved"
+    assert grant.user_email == requester
+    assert grant.scope_id == "DEMO-EVD-CID-001"
+    assert grant.grant_id in {
+        item["grant_id"] for item in issued_grants.json()["items"]
+    }
+    assert {
+        json.loads(event.details)["approver_role"]
+        for event in audit_events
+    } == {"super_administrator"}
 
 
 def test_notification_summary_scopes_registration_approvals_by_permission(factory):

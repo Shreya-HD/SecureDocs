@@ -17,6 +17,7 @@ import { hasPermission } from "../permissions";
 function UserManagement({ currentUser }) {
   const canAssignRoles = hasPermission(currentUser, "users.assign_roles");
   const canDeactivate = hasPermission(currentUser, "users.deactivate");
+  const isDepartmentHead = currentUser?.roles?.includes("department_head");
   const [users, setUsers] = useState([]);
   const [availableRoles, setAvailableRoles] = useState([]);
   const [search, setSearch] = useState("");
@@ -215,11 +216,15 @@ function UserManagement({ currentUser }) {
           </div>
 
           <h2 className="text-2xl font-bold text-[#14243a]">
-            User Management
+            {isDepartmentHead
+              ? "Department User / Role Management"
+              : "User Management"}
           </h2>
 
           <p className="text-sm text-[#64748b] mt-1">
-            Manage registered accounts, assigned roles and account status.
+            {isDepartmentHead
+              ? "Manage officer roles and account status within your assigned department."
+              : "Manage registered accounts, assigned roles and account status."}
           </p>
         </div>
 
@@ -322,6 +327,8 @@ function UserManagement({ currentUser }) {
                   const isSaving = savingEmail === user.email;
                   const isOwnAccount =
                     user.email.toLowerCase() === currentEmail;
+                  const canManageUser =
+                    user.managed_by_current_user && !isOwnAccount;
 
                   return (
                     <tr key={user.email} className="align-top hover:bg-[#fcfcfa]">
@@ -408,7 +415,7 @@ function UserManagement({ currentUser }) {
 
                       <td className="px-5 py-5 min-w-[150px]">
                         <div className="flex flex-col items-start gap-2">
-                          {canAssignRoles && (
+                          {canAssignRoles && canManageUser && (
                             <button
                               onClick={() =>
                                 isEditing
@@ -422,7 +429,7 @@ function UserManagement({ currentUser }) {
                             </button>
                           )}
 
-                          {canDeactivate && (
+                          {canDeactivate && canManageUser && (
                             <button
                               disabled={isSaving || isOwnAccount}
                               onClick={() => toggleUserStatus(user)}
@@ -507,9 +514,9 @@ function UserManagement({ currentUser }) {
       <div className="flex items-start gap-3 p-4 rounded-xl bg-[#eef3f8] border border-[#dce5ee]">
         <ShieldCheck size={18} className="text-[#416c9e] shrink-0 mt-0.5" />
         <p className="text-xs text-[#536779] leading-relaxed">
-          User administration actions are restricted to the Super Administrator.
-          Role and account-status changes are recorded in the system audit log.
-          Super Administrator privileges cannot be granted or removed from this screen.
+          {isDepartmentHead
+            ? "Only officers assigned exclusively to your department can be managed. Administrator and Department Head roles are not assignable. Every role and account-status change is recorded in the audit log."
+            : "Administrative actions are limited by your role. Super Administrator appointments and department-scoped user changes are enforced by the backend and recorded in the audit log."}
         </p>
       </div>
     </div>

@@ -14,6 +14,8 @@ from rbac_models import (
     RegistrationRequest,
     Role,
     TemporaryAccessGrant,
+    UserDepartment,
+    UserRole,
 )
 from rbac_service import (
     user_can_access_evidence,
@@ -73,7 +75,19 @@ def get_notification_summary(
         and user_has_role_permission(db, email, "users.create")
     )
     if can_review_registrations:
-        registrations = (
+        actor_roles = {
+            row[0]
+            for row in (
+                db.query(Role.slug)
+                .join(UserRole, UserRole.role_id == Role.role_id)
+                .filter(
+                    UserRole.user_email == email,
+                    Role.is_active.is_(True),
+                )
+                .all()
+            )
+        }
+        registrations_query = (
             db.query(RegistrationRequest, Role, Department)
             .join(Role, Role.role_id == RegistrationRequest.requested_role_id)
             .join(
@@ -85,6 +99,52 @@ def get_notification_summary(
                 RegistrationRequest.status == "pending",
                 RegistrationRequest.email_verified_at.isnot(None),
             )
+        )
+        if "super_administrator" in actor_roles:
+            registrations_query = registrations_query.filter(
+                Role.slug == "department_head"
+            )
+        elif "system_administrator" in actor_roles:
+            registrations_query = registrations_query.filter(
+                ~Role.slug.in_(
+                    {
+                        "super_administrator",
+                        "system_administrator",
+                        "department_head",
+                    }
+                )
+            )
+        elif "department_head" in actor_roles:
+            department_ids = {
+                row[0]
+                for row in (
+                    db.query(UserDepartment.department_id)
+                    .join(
+                        Department,
+                        Department.department_id
+                        == UserDepartment.department_id,
+                    )
+                    .filter(
+                        UserDepartment.user_email == email,
+                        Department.is_active.is_(True),
+                    )
+                    .all()
+                )
+            }
+            registrations_query = registrations_query.filter(
+                RegistrationRequest.requested_department_id.in_(
+                    department_ids or {""}
+                ),
+                ~Role.slug.in_(
+                    {
+                        "super_administrator",
+                        "system_administrator",
+                        "department_head",
+                    }
+                ),
+            )
+        registrations = (
+            registrations_query
             .order_by(RegistrationRequest.created_at.desc())
             .limit(50)
             .all()

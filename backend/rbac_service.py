@@ -410,6 +410,7 @@ def user_is_department_approver(
     - Authority must be within its validity period.
     - Authority must not be revoked.
     - Approver cannot approve their own request.
+    - Super Administrators may override departmental authority.
     """
 
     if not all(
@@ -428,6 +429,13 @@ def user_is_department_approver(
 
     if not is_department_active(db, department_id):
         return False
+
+    if "super_administrator" in get_user_role_slugs(db, approver_email):
+        return user_has_role_permission(
+            db,
+            approver_email,
+            "access_requests.review",
+        )
 
     now = current_utc_time()
 

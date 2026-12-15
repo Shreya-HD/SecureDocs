@@ -32,6 +32,7 @@ from rbac_models import (
     UserDepartment,
 )
 from rbac_service import (
+    get_user_role_slugs,
     has_active_temporary_grant,
     user_can_access_case,
     user_has_role_permission,
@@ -226,6 +227,9 @@ def _validate_approver(
     - Explicit active departmental approval authority.
     - Current authority validity period.
     - Membership in the relevant department.
+
+    Super Administrators with access_requests.review use the global
+    override and do not require a department membership or authority row.
     """
 
     _require_permission(
@@ -233,6 +237,9 @@ def _validate_approver(
         approver_email,
         "access_requests.review",
     )
+
+    if "super_administrator" in get_user_role_slugs(db, approver_email):
+        return None
 
     now = utc_now()
 
@@ -487,6 +494,14 @@ def decide_access_request(
         department.department_id,
         request.scope_type,
     )
+    is_super_admin_override = (
+        "super_administrator" in get_user_role_slugs(db, approver_email)
+    )
+    approver_role = (
+        "super_administrator"
+        if is_super_admin_override
+        else "department_approver"
+    )
 
     approval = (
         db.query(AccessRequestApproval)
@@ -597,6 +612,7 @@ def decide_access_request(
                     "scope_id": request.scope_id,
                     "starts_at": grant.starts_at.isoformat(),
                     "expires_at": grant.expires_at.isoformat(),
+                    "approver_role": approver_role,
                 },
             )
 
@@ -617,6 +633,8 @@ def decide_access_request(
             "decision": decision,
             "comments": comments,
             "final_request_status": request.status,
+            "approver_role": approver_role,
+            "super_administrator_override": is_super_admin_override,
         },
     )
 

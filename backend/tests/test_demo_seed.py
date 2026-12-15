@@ -24,6 +24,7 @@ from seed_p0_dev import (
     DEMO_ACCESS_REQUESTS,
     DEMO_CASES,
     DEPARTMENTS,
+    DEPARTMENT_HEAD_ACCOUNTS,
     ROLE_ACCOUNT_DEPARTMENTS,
     _stable_id,
     seed_demo_data,
@@ -38,6 +39,7 @@ def test_demo_seed_is_idempotent_and_writes_encrypted_evidence(tmp_path):
         f"demo.role.{slug}@securedocs.dev"
         for slug in ROLE_ACCOUNT_DEPARTMENTS
     }
+    account_emails.update(email for _, email, _ in DEPARTMENT_HEAD_ACCOUNTS)
     account_emails.update(
         sample.get(
             "owner_email",
@@ -182,6 +184,24 @@ def test_demo_seed_is_idempotent_and_writes_encrypted_evidence(tmp_path):
             assert db.query(UserRole).filter(
                 UserRole.user_email == email,
                 UserRole.role_id == role.role_id,
+            ).count() == 1
+        department_head_role = db.query(Role).filter(
+            Role.slug == "department_head"
+        ).one()
+        for department_code, email, employee_id in DEPARTMENT_HEAD_ACCOUNTS:
+            department = db.query(Department).filter(
+                Department.code == department_code
+            ).one()
+            head = seeded_users[email]
+            assert head.is_active
+            assert head.employee_id == employee_id
+            assert db.query(UserRole).filter(
+                UserRole.user_email == email,
+                UserRole.role_id == department_head_role.role_id,
+            ).count() == 1
+            assert db.query(UserDepartment).filter(
+                UserDepartment.user_email == email,
+                UserDepartment.department_id == department.department_id,
             ).count() == 1
         assert first_password_hashes == {
             user.email: user.password

@@ -14,7 +14,8 @@ import {
   FileCheck2,
 } from "lucide-react";
 
-function RegistrationApprovals() {
+function RegistrationApprovals({ currentUser }) {
+  const isDepartmentHead = currentUser?.roles?.includes("department_head");
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState(null);
@@ -134,7 +135,9 @@ function RegistrationApprovals() {
                 Registration Approvals
               </h1>
               <p className="mt-1 text-sm text-slate-500">
-                Review and manage new user registration requests.
+                {isDepartmentHead
+                  ? "Review verified requests for your assigned department. Department Head and administrator roles are reserved for the Super Administrator."
+                  : "Review verified registration requests within your administrative authority."}
               </p>
             </div>
           </div>
@@ -171,7 +174,7 @@ function RegistrationApprovals() {
             <ShieldCheck className="text-teal-600" size={22} />
           </div>
           <p className="mt-2 text-lg font-bold text-teal-900">
-            Super Administrator
+            {isDepartmentHead ? "Department Head" : "Administrative Review"}
           </p>
         </div>
       </div>

@@ -747,7 +747,7 @@ function App() {
           ) : activePage === "User Management" && hasPermission(user, "users.view") ? (
             <UserManagement currentUser={user} />
           ) : activePage === "Registration Approvals" && hasPermission(user, "users.view") ? (
-            <RegistrationApprovals />
+            <RegistrationApprovals currentUser={user} />
           ) : activePage === "Settings" ? (
             <SettingsPage currentUser={user} />
           ) : (
