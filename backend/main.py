@@ -19,6 +19,7 @@ from dependencies import get_current_user, require_roles
 from case_routes import router as case_router
 from evidence_routes import router as evidence_router
 from evidence_version_routes import router as evidence_version_router
+from document_signature_routes import router as document_signature_router
 from access_request_routes import router as access_request_router
 from department_routes import router as department_router
 from registration_routes import router as registration_router
@@ -64,6 +65,7 @@ app.add_middleware(
 app.include_router(case_router)
 app.include_router(evidence_router)
 app.include_router(evidence_version_router)
+app.include_router(document_signature_router)
 app.include_router(access_request_router)
 app.include_router(department_router)
 app.include_router(registration_router)

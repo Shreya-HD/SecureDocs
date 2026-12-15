@@ -601,3 +601,54 @@ class EvidenceCustodyTransfer(Base):
         Text,
         nullable=True,
     )
+
+
+class DocumentSignature(Base):
+    __tablename__ = "document_signatures"
+
+    __table_args__ = (
+        CheckConstraint(
+            "signature_algorithm = 'HMAC-SHA256'",
+            name="ck_document_signatures_algorithm",
+        ),
+        Index(
+            "ix_document_signatures_evidence_signed_at",
+            "evidence_id",
+            "signed_at",
+        ),
+        Index(
+            "ix_document_signatures_version_id",
+            "version_id",
+        ),
+    )
+
+    signature_id = Column(String(36), primary_key=True)
+
+    evidence_id = Column(
+        String(40),
+        ForeignKey("evidence.evidence_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    version_id = Column(
+        String(36),
+        ForeignKey("evidence_versions.version_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    signer_user_id = Column(
+        String(255),
+        ForeignKey("users.email", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    signer_email = Column(String(255), nullable=False)
+    signer_role = Column(String(80), nullable=False)
+    approval_note = Column(Text, nullable=True)
+    purpose = Column(String(160), nullable=True)
+    document_sha256 = Column(String(64), nullable=False)
+    signature_algorithm = Column(String(32), nullable=False)
+    signature_value = Column(String(64), nullable=False)
+    is_valid = Column(Boolean, nullable=True)
+    last_verified_at = Column(DateTime(timezone=True), nullable=True)
+    signed_at = Column(DateTime(timezone=True), nullable=False)

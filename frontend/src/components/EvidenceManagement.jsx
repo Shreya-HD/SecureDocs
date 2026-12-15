@@ -21,6 +21,7 @@ import {
   Archive,
   Trash2,
   Eye,
+  PenLine,
 } from "lucide-react";
 
 import api from "../api";
@@ -108,6 +109,15 @@ const [verifyingId, setVerifyingId] = useState("");
   const [previewText, setPreviewText] = useState("");
   const [previewType, setPreviewType] = useState("");
   const previewRequestId = useRef(0);
+  const [signatureTarget, setSignatureTarget] = useState(null);
+  const [documentSignatures, setDocumentSignatures] = useState([]);
+  const [signatureLoading, setSignatureLoading] = useState(false);
+  const [signatureBusy, setSignatureBusy] = useState(false);
+  const [signatureVerifyId, setSignatureVerifyId] = useState("");
+  const [signatureError, setSignatureError] = useState("");
+  const [signatureSuccess, setSignatureSuccess] = useState("");
+  const [signatureNote, setSignatureNote] = useState("");
+  const [signaturePurpose, setSignaturePurpose] = useState("");
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -124,6 +134,7 @@ const [verifyingId, setVerifyingId] = useState("");
   const [retentionBusy, setRetentionBusy] = useState(false);
   const [dispositionBusyId, setDispositionBusyId] = useState("");
   const canVerify = hasPermission(currentUser, "evidence.verify");
+  const canSign = hasPermission(currentUser, "evidence.sign");
   const canManageRetention = hasPermission(currentUser, "evidence.manage_retention");
   const selectedUploadCase = cases.find((item) => item.case_id === selectedCase);
   const versionCase = versionEvidence
@@ -318,6 +329,111 @@ const [verifyingId, setVerifyingId] = useState("");
       }
     } finally {
       setVerifyingId("");
+    }
+  }
+
+  async function loadDocumentSignatures(target) {
+    setSignatureLoading(true);
+    setSignatureError("");
+    try {
+      const params = target.version_id
+        ? { version_id: target.version_id }
+        : {};
+      const response = await api.get(
+        `/evidence/${encodeURIComponent(target.evidence.evidence_id)}/signatures`,
+        { params }
+      );
+      setDocumentSignatures(
+        Array.isArray(response.data?.signatures)
+          ? response.data.signatures
+          : []
+      );
+    } catch (err) {
+      setSignatureError(
+        err.response?.data?.detail ||
+          "Unable to load document signatures."
+      );
+    } finally {
+      setSignatureLoading(false);
+    }
+  }
+
+  function openDocumentSignatures(item, version = null) {
+    const target = {
+      evidence: item,
+      version_id: version?.version_id || null,
+      version_number: version?.version_number || null,
+    };
+    setSignatureTarget(target);
+    setSignatureSuccess("");
+    setSignatureNote("");
+    setSignaturePurpose("");
+    setDocumentSignatures([]);
+    loadDocumentSignatures(target);
+  }
+
+  async function handleSignDocument(event) {
+    event.preventDefault();
+    if (!signatureTarget) return;
+    setSignatureBusy(true);
+    setSignatureError("");
+    setSignatureSuccess("");
+    try {
+      const response = await api.post(
+        `/evidence/${encodeURIComponent(signatureTarget.evidence.evidence_id)}/signatures`,
+        {
+          version_id: signatureTarget.version_id,
+          approval_note: signatureNote.trim() || null,
+          purpose: signaturePurpose.trim() || null,
+        }
+      );
+      setSignatureSuccess(
+        `Document signed successfully (${response.data.signature.signature_algorithm}).`
+      );
+      setSignatureNote("");
+      await loadDocumentSignatures(signatureTarget);
+    } catch (err) {
+      setSignatureError(
+        err.response?.data?.detail || "Unable to sign this document."
+      );
+    } finally {
+      setSignatureBusy(false);
+    }
+  }
+
+  async function handleVerifyDocumentSignature(signature) {
+    if (!signatureTarget) return;
+    setSignatureVerifyId(signature.signature_id);
+    setSignatureError("");
+    setSignatureSuccess("");
+    try {
+      const response = await api.post(
+        `/evidence/${encodeURIComponent(signatureTarget.evidence.evidence_id)}/signatures/${encodeURIComponent(signature.signature_id)}/verify`
+      );
+      setDocumentSignatures((previous) =>
+        previous.map((item) =>
+          item.signature_id === signature.signature_id
+            ? {
+                ...item,
+                is_valid: response.data.is_valid,
+                verification_status: response.data.verification_status,
+                last_verified_at: new Date().toISOString(),
+              }
+            : item
+        )
+      );
+      if (response.data.is_valid) {
+        setSignatureSuccess(response.data.message);
+      } else {
+        setSignatureError(response.data.message);
+      }
+    } catch (err) {
+      setSignatureError(
+        err.response?.data?.detail ||
+          "Unable to verify this document signature."
+      );
+    } finally {
+      setSignatureVerifyId("");
     }
   }
 
@@ -1221,6 +1337,15 @@ const [verifyingId, setVerifyingId] = useState("");
                           Preview
                         </button>
 
+                        <button
+                          onClick={() => openDocumentSignatures(item)}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#edf0e7] px-3 py-2 text-xs font-semibold text-[#46573e] transition hover:bg-[#e2e8d7]"
+                          aria-label={`View signatures for ${item.original_filename}`}
+                        >
+                          <PenLine size={15} />
+                          Signatures
+                        </button>
+
                         {canVerify && <button
                           onClick={() => handleVerify(item)}
                           disabled={verifyingId === item.evidence_id}
@@ -1372,6 +1497,173 @@ const [verifyingId, setVerifyingId] = useState("");
         </div>
       )}
 
+      {signatureTarget && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#101b2b]/70 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="document-signatures-title"
+            className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-[#faf9f6] shadow-2xl"
+          >
+            <header className="flex items-start justify-between gap-4 border-b border-[#e5e1d8] bg-white p-5">
+              <div className="min-w-0">
+                <h3 id="document-signatures-title" className="text-lg font-bold text-[#14243a]">
+                  Digital Signatures
+                  {signatureTarget.version_number
+                    ? ` · Version ${signatureTarget.version_number}`
+                    : ""}
+                </h3>
+                <p className="mt-1 break-all text-sm text-[#64748b]">
+                  {signatureTarget.evidence.original_filename}
+                </p>
+                <p className="mt-1 text-xs text-[#84909f]">
+                  {signatureTarget.evidence.evidence_id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSignatureTarget(null)}
+                aria-label="Close digital signatures"
+                className="rounded-lg p-2 text-[#64748b] hover:bg-[#f1f4f5] hover:text-[#14243a]"
+              >
+                <X size={19} />
+              </button>
+            </header>
+
+            <div className="space-y-5 overflow-y-auto p-5">
+              {signatureError && (
+                <div role="alert" className="rounded-xl border border-[#e7cdd2] bg-[#f3e7e9] p-3 text-sm text-[#773b45]">
+                  {signatureError}
+                </div>
+              )}
+              {signatureSuccess && (
+                <div role="status" className="rounded-xl border border-[#b9ded8] bg-[#e1f2ef] p-3 text-sm text-[#087e83]">
+                  {signatureSuccess}
+                </div>
+              )}
+
+              {canSign && (
+                <form onSubmit={handleSignDocument} className="space-y-3 rounded-xl border border-[#d6dec9] bg-white p-4">
+                  <h4 className="font-semibold text-[#14243a]">Sign / Approve</h4>
+                  <label className="block text-xs font-semibold text-[#475569]" htmlFor="signature-purpose">
+                    Purpose (optional)
+                  </label>
+                  <input
+                    id="signature-purpose"
+                    value={signaturePurpose}
+                    onChange={(event) => setSignaturePurpose(event.target.value)}
+                    maxLength={160}
+                    className="w-full rounded-lg border border-[#dedbd3] bg-[#faf9f6] px-3 py-2.5 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+                    placeholder="Forensic review, approval, or custody acknowledgement"
+                  />
+                  <label className="block text-xs font-semibold text-[#475569]" htmlFor="signature-note">
+                    Approval note (optional)
+                  </label>
+                  <textarea
+                    id="signature-note"
+                    value={signatureNote}
+                    onChange={(event) => setSignatureNote(event.target.value)}
+                    maxLength={2000}
+                    rows={3}
+                    className="w-full resize-y rounded-lg border border-[#dedbd3] bg-[#faf9f6] px-3 py-2.5 text-sm text-[#14243a] outline-none focus:border-[#087e83]"
+                    placeholder="Add a concise review or approval note"
+                  />
+                  <button
+                    type="submit"
+                    disabled={signatureBusy}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#14243a] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#203a5b] disabled:opacity-50"
+                  >
+                    {signatureBusy ? <RefreshCw size={15} className="animate-spin" /> : <PenLine size={15} />}
+                    {signatureBusy ? "Signing..." : "Sign document"}
+                  </button>
+                </form>
+              )}
+
+              <section className="rounded-xl border border-[#e5e1d8] bg-white p-4">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-semibold text-[#14243a]">Signature history</h4>
+                    <p className="mt-1 text-xs text-[#84909f]">
+                      Signatures cover the stored SHA-256 hash and signer details.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadDocumentSignatures(signatureTarget)}
+                    disabled={signatureLoading}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#dedbd3] px-3 py-2 text-xs font-semibold text-[#475569] hover:bg-[#faf9f6] disabled:opacity-50"
+                  >
+                    <RefreshCw size={14} className={signatureLoading ? "animate-spin" : ""} />
+                    Refresh
+                  </button>
+                </div>
+
+                {signatureLoading ? (
+                  <p className="py-6 text-center text-sm text-[#64748b]">Loading signature history...</p>
+                ) : documentSignatures.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-[#84909f]">No signatures have been recorded for this document.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {documentSignatures.map((signature) => {
+                      const status = signature.verification_status || "UNVERIFIED";
+                      const statusStyle = status === "VALID"
+                        ? "bg-[#e1f2ef] text-[#087e83]"
+                        : status === "INVALID"
+                          ? "bg-[#f3e7e9] text-[#773b45]"
+                          : "bg-[#f1f4f5] text-[#64748b]";
+                      return (
+                        <article key={signature.signature_id} className="rounded-xl border border-[#e5e1d8] bg-[#faf9f6] p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="break-all text-sm font-semibold text-[#14243a]">{signature.signer_email}</p>
+                              <p className="mt-1 text-xs text-[#64748b]">
+                                {signature.signer_role} · {formatDate(signature.signed_at)}
+                              </p>
+                            </div>
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusStyle}`}>
+                              {status}
+                            </span>
+                          </div>
+                          {signature.purpose && <p className="mt-3 text-sm text-[#475569]"><strong>Purpose:</strong> {signature.purpose}</p>}
+                          {signature.approval_note && <p className="mt-2 whitespace-pre-wrap text-sm text-[#475569]"><strong>Note:</strong> {signature.approval_note}</p>}
+                          <p className="mt-3 text-xs text-[#64748b]">Algorithm: {signature.signature_algorithm}</p>
+                          <div className="mt-3 rounded-lg bg-white p-3">
+                            <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#84909f]">Signed document SHA-256</p>
+                            <p className="break-all font-mono text-[11px] text-[#475569]">{signature.document_sha256}</p>
+                          </div>
+                          <details className="mt-3">
+                            <summary className="cursor-pointer text-xs font-semibold text-[#475569]">Signature digest</summary>
+                            <p className="mt-2 break-all font-mono text-[11px] text-[#64748b]" title={signature.signature_value}>
+                              {signature.signature_value}
+                            </p>
+                          </details>
+                          <p className="mt-2 text-xs text-[#84909f]">
+                            Last checked: {signature.last_verified_at ? formatDate(signature.last_verified_at) : "Not verified"}
+                          </p>
+                          {canVerify && (
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyDocumentSignature(signature)}
+                              disabled={Boolean(signatureVerifyId)}
+                              className="mt-3 inline-flex items-center gap-2 rounded-lg border border-[#b9ded8] bg-white px-3 py-2 text-xs font-semibold text-[#087e83] hover:bg-[#e1f2ef] disabled:opacity-50"
+                            >
+                              {signatureVerifyId === signature.signature_id
+                                ? <RefreshCw size={14} className="animate-spin" />
+                                : <ShieldCheck size={14} />}
+                              Verify Signature
+                            </button>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* EVIDENCE VERSION HISTORY MODAL */}
       {versionEvidence && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#101b2b]/60 p-4">
@@ -1469,6 +1761,14 @@ const [verifyingId, setVerifyingId] = useState("");
                             </div>
                           </div>
                           <div className="flex shrink-0 flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openDocumentSignatures(versionEvidence, version)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dec9] bg-white px-3 py-2 text-xs font-semibold text-[#46573e] hover:bg-[#edf0e7]"
+                            >
+                              <PenLine size={14} />
+                              Signatures
+                            </button>
                             {canVerify && <button
                               type="button"
                               onClick={() => handleVerifyVersion(version)}
