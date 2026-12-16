@@ -41,7 +41,7 @@ PRIVILEGED_ROLE_SLUGS = {
 def require_permission(db: Session, current_user: dict, permission_key: str):
     """P1: enforce seeded users.* RBAC permissions (not role slugs).
 
-    Super Administrator holds all 34 permissions, System Administrator
+    Super Administrator holds all permissions, System Administrator
     holds users.* by seed; everyone else is denied here. Existing
     safety rails inside the routes (never grant/remove the last
     Super Administrator, never deactivate your own account) are kept.

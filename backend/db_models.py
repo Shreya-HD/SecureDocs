@@ -12,7 +12,11 @@ from sqlalchemy import (
     Text,
     CheckConstraint,
     Index,
+    JSON,
+    Numeric,
+    func,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -46,6 +50,22 @@ class User(Base):
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc)
+    )
+
+    created_evidence_qr_codes = relationship(
+        "EvidenceQrCode",
+        foreign_keys=lambda: [EvidenceQrCode.created_by],
+        back_populates="creator",
+    )
+    created_evidence_collection_metadata = relationship(
+        "EvidenceCollectionMetadata",
+        foreign_keys=lambda: [EvidenceCollectionMetadata.created_by],
+        back_populates="creator",
+    )
+    evidence_qr_scans = relationship(
+        "EvidenceQrScanLog",
+        foreign_keys=lambda: [EvidenceQrScanLog.scanned_by],
+        back_populates="scanner",
     )
 
 
@@ -113,6 +133,11 @@ class Case(Base):
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc)
+    )
+
+    evidence_records = relationship(
+        "Evidence",
+        back_populates="case",
     )
 
 
@@ -215,6 +240,26 @@ class Evidence(Base):
         "EvidenceStorageReference",
         back_populates="evidence",
         uselist=False,
+    )
+    case = relationship(
+        "Case",
+        back_populates="evidence_records",
+    )
+    qr_codes = relationship(
+        "EvidenceQrCode",
+        foreign_keys=lambda: [EvidenceQrCode.evidence_id],
+        back_populates="evidence",
+    )
+    collection_metadata = relationship(
+        "EvidenceCollectionMetadata",
+        foreign_keys=lambda: [EvidenceCollectionMetadata.evidence_id],
+        back_populates="evidence",
+        uselist=False,
+    )
+    qr_scan_logs = relationship(
+        "EvidenceQrScanLog",
+        foreign_keys=lambda: [EvidenceQrScanLog.evidence_id],
+        back_populates="evidence",
     )
 
 
@@ -652,3 +697,314 @@ class DocumentSignature(Base):
     is_valid = Column(Boolean, nullable=True)
     last_verified_at = Column(DateTime(timezone=True), nullable=True)
     signed_at = Column(DateTime(timezone=True), nullable=False)
+
+
+# =======================================
+# EVIDENCE QR AND COLLECTION METADATA
+# =======================================
+
+class EvidenceQrCode(Base):
+    __tablename__ = "evidence_qr_codes"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "token_hash",
+            name="uq_evidence_qr_codes_token_hash",
+        ),
+        CheckConstraint(
+            "length(token_hash) = 64",
+            name="ck_evidence_qr_codes_token_hash_length",
+        ),
+        CheckConstraint(
+            "status IN ('Active', 'Revoked', 'Expired')",
+            name="ck_evidence_qr_codes_status",
+        ),
+        CheckConstraint(
+            "expires_at IS NULL OR expires_at > created_at",
+            name="ck_evidence_qr_codes_expiry",
+        ),
+        Index(
+            "ix_evidence_qr_codes_evidence_id",
+            "evidence_id",
+        ),
+        Index(
+            "ix_evidence_qr_codes_created_by",
+            "created_by",
+        ),
+        Index(
+            "ix_evidence_qr_codes_status_expires_at",
+            "status",
+            "expires_at",
+        ),
+        Index(
+            "uq_evidence_qr_codes_one_active_per_evidence",
+            "evidence_id",
+            unique=True,
+            postgresql_where=text("status = 'Active'"),
+            sqlite_where=text("status = 'Active'"),
+        ),
+    )
+
+    qr_id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+
+    evidence_id = Column(
+        String(40),
+        ForeignKey("evidence.evidence_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    token_hash = Column(
+        String(64),
+        nullable=False,
+    )
+
+    created_by = Column(
+        String(255),
+        ForeignKey("users.email", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    revoked_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    status = Column(
+        String(10),
+        nullable=False,
+        default="Active",
+        server_default=text("'Active'"),
+    )
+
+    evidence = relationship(
+        "Evidence",
+        foreign_keys=[evidence_id],
+        back_populates="qr_codes",
+    )
+    creator = relationship(
+        "User",
+        foreign_keys=[created_by],
+        back_populates="created_evidence_qr_codes",
+    )
+    scan_logs = relationship(
+        "EvidenceQrScanLog",
+        foreign_keys=lambda: [EvidenceQrScanLog.qr_id],
+        back_populates="qr_code",
+    )
+
+
+class EvidenceCollectionMetadata(Base):
+    __tablename__ = "evidence_collection_metadata"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "evidence_id",
+            name="uq_evidence_collection_metadata_evidence",
+        ),
+        CheckConstraint(
+            "latitude IS NULL OR latitude BETWEEN -90 AND 90",
+            name="ck_evidence_collection_metadata_latitude",
+        ),
+        CheckConstraint(
+            "longitude IS NULL OR longitude BETWEEN -180 AND 180",
+            name="ck_evidence_collection_metadata_longitude",
+        ),
+        CheckConstraint(
+            "(latitude IS NULL AND longitude IS NULL) OR "
+            "(latitude IS NOT NULL AND longitude IS NOT NULL)",
+            name="ck_evidence_collection_metadata_coordinate_pair",
+        ),
+        CheckConstraint(
+            "location_accuracy IS NULL OR location_accuracy >= 0",
+            name="ck_evidence_collection_metadata_accuracy",
+        ),
+        CheckConstraint(
+            "location_source IN ('GPS', 'Manual', 'Other')",
+            name="ck_evidence_collection_metadata_location_source",
+        ),
+        CheckConstraint(
+            "location_source <> 'GPS' OR "
+            "(latitude IS NOT NULL AND longitude IS NOT NULL)",
+            name="ck_evidence_collection_metadata_gps_coordinates",
+        ),
+    )
+
+    metadata_id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+
+    evidence_id = Column(
+        String(40),
+        ForeignKey("evidence.evidence_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    latitude = Column(
+        Numeric(9, 6),
+        nullable=True,
+    )
+
+    longitude = Column(
+        Numeric(9, 6),
+        nullable=True,
+    )
+
+    location_accuracy = Column(
+        Numeric(10, 3),
+        nullable=True,
+    )
+
+    location_description = Column(
+        Text,
+        nullable=True,
+    )
+
+    location_source = Column(
+        String(10),
+        nullable=False,
+        default="Other",
+        server_default=text("'Other'"),
+    )
+
+    collected_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_by = Column(
+        String(255),
+        ForeignKey("users.email", ondelete="RESTRICT"),
+        nullable=False,
+    )
+
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    evidence = relationship(
+        "Evidence",
+        foreign_keys=[evidence_id],
+        back_populates="collection_metadata",
+    )
+    creator = relationship(
+        "User",
+        foreign_keys=[created_by],
+        back_populates="created_evidence_collection_metadata",
+    )
+
+    @property
+    def uploaded_at(self) -> datetime | None:
+        return self.evidence.uploaded_at if self.evidence else None
+
+
+class EvidenceQrScanLog(Base):
+    __tablename__ = "evidence_qr_scan_logs"
+
+    __table_args__ = (
+        CheckConstraint(
+            "access_result IN ('Allowed', 'Denied')",
+            name="ck_evidence_qr_scan_logs_access_result",
+        ),
+        CheckConstraint(
+            "access_result = 'Denied' OR denial_reason IS NULL",
+            name="ck_evidence_qr_scan_logs_denial_reason",
+        ),
+        Index(
+            "ix_evidence_qr_scan_logs_qr_id",
+            "qr_id",
+        ),
+        Index(
+            "ix_evidence_qr_scan_logs_evidence_id",
+            "evidence_id",
+        ),
+        Index(
+            "ix_evidence_qr_scan_logs_scanned_by",
+            "scanned_by",
+        ),
+        Index(
+            "ix_evidence_qr_scan_logs_scanned_at",
+            "scanned_at",
+        ),
+    )
+
+    scan_id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+
+    qr_id = Column(
+        String(36),
+        ForeignKey("evidence_qr_codes.qr_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    evidence_id = Column(
+        String(40),
+        ForeignKey("evidence.evidence_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    scanned_by = Column(
+        String(255),
+        ForeignKey("users.email", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    scanned_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    access_result = Column(
+        String(7),
+        nullable=False,
+    )
+
+    denial_reason = Column(
+        String(64),
+        nullable=True,
+    )
+
+    request_context = Column(
+        JSON,
+        nullable=True,
+    )
+
+    qr_code = relationship(
+        "EvidenceQrCode",
+        foreign_keys=[qr_id],
+        back_populates="scan_logs",
+    )
+    evidence = relationship(
+        "Evidence",
+        foreign_keys=[evidence_id],
+        back_populates="qr_scan_logs",
+    )
+    scanner = relationship(
+        "User",
+        foreign_keys=[scanned_by],
+        back_populates="evidence_qr_scans",
+    )

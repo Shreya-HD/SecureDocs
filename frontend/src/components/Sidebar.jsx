@@ -12,6 +12,7 @@ import {
   UserCheck,
   KeyRound,
   Building2,
+  ScanLine,
 } from "lucide-react";
 
 import { hasAnyPermission, hasPermission } from "../permissions";
@@ -26,6 +27,7 @@ const menuItems = [
     icon: FileSearch,
     permissions: ["evidence.view", "evidence.upload"],
   },
+  { name: "QR Scanner", icon: ScanLine, permissions: ["evidence.view"] },
   { name: "Chain of Custody", icon: GitBranch, permissions: ["custody.view"] },
   {
     name: "Access Requests",

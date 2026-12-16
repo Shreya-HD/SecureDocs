@@ -671,6 +671,47 @@ def seed_demo_data(
 ):
     """Create the deterministic, fictional case/evidence sample set."""
     admin_email = admin_email.strip().lower()
+    qr_permission = db.query(Permission).filter(
+        Permission.permission_key == "evidence.qr.manage"
+    ).first()
+    if qr_permission is None:
+        qr_permission = Permission(
+            permission_key="evidence.qr.manage",
+            resource="evidence",
+            action="qr_manage",
+            description=(
+                "Generate, regenerate, revoke and view evidence QR "
+                "lifecycle status."
+            ),
+        )
+        db.add(qr_permission)
+        db.flush()
+
+    qr_manage_role_slugs = (
+        "super_administrator",
+        "senior_investigation_officer",
+        "evidence_custodian",
+        "forensic_examiner",
+        "digital_forensic_analyst",
+        "incident_response_officer",
+        "evidence_review_officer",
+    )
+    for role_slug in qr_manage_role_slugs:
+        role = db.query(Role).filter(Role.slug == role_slug).first()
+        if role is None:
+            continue
+        assignment = db.query(RolePermission).filter(
+            RolePermission.role_id == role.role_id,
+            RolePermission.permission_id == qr_permission.permission_id,
+        ).first()
+        if assignment is None:
+            db.add(
+                RolePermission(
+                    role_id=role.role_id,
+                    permission_id=qr_permission.permission_id,
+                )
+            )
+
     demo_password = _validate_demo_password(
         demo_password or os.getenv("DEV_DEMO_ACCOUNT_PASSWORD", "")
     )

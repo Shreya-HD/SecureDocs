@@ -4,7 +4,7 @@ from getpass import getpass
 
 from database import SessionLocal
 from db_models import User
-from rbac_models import Role, UserRole, RolePermission
+from rbac_models import Permission, Role, UserRole, RolePermission
 from auth import hash_password
 
 
@@ -53,9 +53,15 @@ def main():
             .count()
         )
 
-        if permission_count != 34:
+        total_permission_count = db.query(Permission).count()
+        if (
+            total_permission_count == 0
+            or permission_count != total_permission_count
+        ):
             raise RuntimeError(
-                f"Expected 34 permissions, found {permission_count}. "
+                f"Super Administrator must hold all "
+                f"{total_permission_count} permissions, found "
+                f"{permission_count}. "
                 "No account was created."
             )
 

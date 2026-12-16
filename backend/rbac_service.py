@@ -590,3 +590,39 @@ def user_can_access_evidence(
     )
 
     return evidence_grant or case_grant
+
+
+def user_can_manage_evidence_qr(
+    db: Session,
+    user_email: str,
+    evidence,
+) -> bool:
+    """Require a role-held QR permission plus exact evidence case scope.
+
+    Temporary grants are intentionally not accepted for QR lifecycle
+    management. This permission is role-governed because it controls issuance
+    and invalidation of bearer-resolution credentials.
+    """
+    if not evidence or not is_user_active(db, user_email):
+        return False
+
+    if not user_has_role_permission(
+        db,
+        user_email,
+        "evidence.qr.manage",
+    ):
+        return False
+
+    case = (
+        db.query(Case)
+        .filter(Case.case_id == evidence.case_id)
+        .first()
+    )
+    if not case:
+        return False
+
+    roles = get_user_role_slugs(db, user_email)
+    if "super_administrator" in roles:
+        return True
+
+    return user_has_case_scope(db, user_email, case)

@@ -22,10 +22,12 @@ import {
   Trash2,
   Eye,
   PenLine,
+  QrCode,
 } from "lucide-react";
 
 import api from "../api";
 import { hasPermission } from "../permissions";
+import EvidenceQrPanel from "./EvidenceQrPanel";
 
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -118,6 +120,7 @@ const [verifyingId, setVerifyingId] = useState("");
   const [signatureSuccess, setSignatureSuccess] = useState("");
   const [signatureNote, setSignatureNote] = useState("");
   const [signaturePurpose, setSignaturePurpose] = useState("");
+  const [qrEvidence, setQrEvidence] = useState(null);
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -1328,6 +1331,15 @@ const [verifyingId, setVerifyingId] = useState("");
                     <td className="py-4 px-3 text-right">
 
                       <div className="inline-flex items-center gap-2">
+                        {hasPermission(currentUser, "evidence.qr.manage") && <button
+                          type="button"
+                          onClick={() => setQrEvidence(item)}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#edf0e7] px-3 py-2 text-xs font-semibold text-[#46573e] transition hover:bg-[#e2e8d7]"
+                          aria-label={`Manage QR code for ${item.original_filename}`}
+                        >
+                          <QrCode size={15} />
+                          QR
+                        </button>}
                         <button
                           onClick={() => handlePreview(item)}
                           className="inline-flex items-center gap-2 rounded-lg bg-[#e9eef5] px-3 py-2 text-xs font-semibold text-[#14243a] transition hover:bg-[#dce5ef]"
@@ -1432,6 +1444,14 @@ const [verifyingId, setVerifyingId] = useState("");
         )}
 
       </div>
+
+      {qrEvidence && (
+        <EvidenceQrPanel
+          evidence={qrEvidence}
+          currentUser={currentUser}
+          onClose={() => setQrEvidence(null)}
+        />
+      )}
 
       {previewEvidence && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#101b2b]/70 p-4">

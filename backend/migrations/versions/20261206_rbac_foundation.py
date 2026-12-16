@@ -75,6 +75,7 @@ PERMISSIONS = [
     (32, "settings.manage", "settings", "manage", "Manage permitted personal settings."),
     (33, "security.manage", "security", "manage", "Manage platform security configuration."),
     (34, "data_protection.manage", "data_protection", "manage", "Manage privacy and data-protection controls."),
+    (35, "evidence.qr.manage", "evidence", "qr_manage", "Generate, regenerate, revoke and view evidence QR lifecycle status."),
 ]
 
 
@@ -107,7 +108,7 @@ ROLE_PERMISSION_KEYS = {
         "cases.assign", "cases.close", "evidence.upload", "evidence.view",
         "evidence.download", "evidence.verify", "custody.view", "custody.create",
         "access_requests.create", "access_requests.review", "reports.view",
-        "reports.create", "settings.view", "settings.manage",
+        "reports.create", "settings.view", "settings.manage", "evidence.qr.manage",
     ],
 
     "evidence_collection_officer": [
@@ -118,19 +119,19 @@ ROLE_PERMISSION_KEYS = {
     "evidence_custodian": [
         "dashboard.view", "cases.view", "evidence.view", "evidence.download",
         "evidence.verify", "evidence.transfer", "custody.view", "custody.create",
-        "access_requests.create", "reports.view", "settings.view",
+        "access_requests.create", "reports.view", "settings.view", "evidence.qr.manage",
     ],
 
     "forensic_examiner": [
         "dashboard.view", "cases.view", "evidence.view", "evidence.download",
         "evidence.verify", "custody.view", "custody.create",
-        "forensic_reports.create", "reports.view", "settings.view",
+        "forensic_reports.create", "reports.view", "settings.view", "evidence.qr.manage",
     ],
 
     "digital_forensic_analyst": [
         "dashboard.view", "cases.view", "evidence.view", "evidence.download",
         "evidence.verify", "custody.view", "custody.create",
-        "forensic_reports.create", "reports.view", "settings.view",
+        "forensic_reports.create", "reports.view", "settings.view", "evidence.qr.manage",
     ],
 
     "cybercrime_analyst": [
@@ -143,7 +144,7 @@ ROLE_PERMISSION_KEYS = {
         "dashboard.view", "cases.create", "cases.view", "cases.update",
         "evidence.upload", "evidence.view", "evidence.download",
         "evidence.verify", "custody.view", "custody.create",
-        "access_requests.create", "reports.view", "settings.view",
+        "access_requests.create", "reports.view", "settings.view", "evidence.qr.manage",
     ],
 
     "prosecutor_legal_officer": [
@@ -176,7 +177,7 @@ ROLE_PERMISSION_KEYS = {
     "evidence_review_officer": [
         "dashboard.view", "cases.view", "evidence.view", "evidence.download",
         "evidence.verify", "evidence.review", "custody.view", "custody.create",
-        "forensic_reports.review", "reports.view", "settings.view",
+        "forensic_reports.review", "reports.view", "settings.view", "evidence.qr.manage",
     ],
 
     "read_only_viewer": [

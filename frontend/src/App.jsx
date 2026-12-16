@@ -27,6 +27,8 @@ import UserManagement from "./components/UserManagement";
 import SettingsPage from "./components/Settings";
 import Login from "./components/Login";
 import Registration from "./components/Registration";
+import QrScanner from "./components/QrScanner";
+import QrEvidenceResult from "./components/QrEvidenceResult";
 import { hasAnyPermission, hasPermission } from "./permissions";
 
 // ---------------------------------------
@@ -419,7 +421,15 @@ function ClipboardIcon() {
 // ---------------------------------------
 
 function App() {
-  const [activePage, setActivePage] = useState("Dashboard");
+  const [pendingQrToken, setPendingQrToken] = useState(() => {
+    const match = window.location.pathname.match(/^\/evidence\/qr\/([A-Za-z0-9_-]{43})\/?$/);
+    return match ? match[1] : "";
+  });
+  const [activePage, setActivePage] = useState(
+    pendingQrToken ? "QR Result" : "Dashboard"
+  );
+  const [qrResult, setQrResult] = useState(null);
+  const [qrResultError, setQrResultError] = useState("");
   const [user, setUser] = useState(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
@@ -489,6 +499,7 @@ function App() {
       const token = localStorage.getItem("access_token");
 
       if (!token) {
+        if (pendingQrToken) setActivePage("QR Result");
         setIsCheckingSession(false);
         return;
       }
@@ -508,7 +519,7 @@ function App() {
     }
 
     restoreSession();
-  }, []);
+  }, [pendingQrToken]);
 
   // LOGIN SUCCESS
 
@@ -516,8 +527,17 @@ function App() {
     setUser(profile);
     setIsLoggedIn(true);
     setShowRegistration(false);
-    setActivePage("Dashboard");
+    setActivePage(pendingQrToken ? "QR Result" : "Dashboard");
     setSessionMessage("");
+  }
+
+  function navigatePage(page) {
+    setActivePage(page);
+    if (page === "QR Scanner") {
+      window.history.pushState({}, "", "/evidence/scan");
+    } else if (window.location.pathname !== "/") {
+      window.history.replaceState({}, "", "/");
+    }
   }
 
   // LOGOUT
@@ -605,7 +625,7 @@ function App() {
     <div className="min-h-screen w-full bg-[#f2f0e9] flex overflow-hidden">
       <Sidebar
         activePage={activePage}
-        onNavigate={setActivePage}
+        onNavigate={navigatePage}
         user={user}
       />
 
@@ -729,12 +749,53 @@ function App() {
 
         <div className="p-5 md:p-8 min-w-0">
           {activePage === "Dashboard" ? (
-            <Dashboard onNavigate={setActivePage} user={user} />
+            <Dashboard onNavigate={navigatePage} user={user} />
           ) : activePage === "Case Management" && hasPermission(user, "cases.view") ? (
             <CaseManagement currentUser={user} />
           ) : activePage === "Evidence Management" &&
             hasAnyPermission(user, ["evidence.view", "evidence.upload"]) ? (
             <EvidenceManagement currentUser={user} />
+          ) : activePage === "QR Scanner" ? (
+            <QrScanner
+              onResolved={(result) => {
+                setQrResult(result);
+                setQrResultError("");
+                setActivePage("QR Result");
+              }}
+              onRequireLogin={(token) => {
+                setPendingQrToken(token);
+                setQrResult(null);
+                setQrResultError("");
+                localStorage.removeItem("access_token");
+                setUser(null);
+                setIsLoggedIn(false);
+              }}
+            />
+          ) : activePage === "QR Result" ? (
+            <div className="space-y-6">
+              {qrResult ? (
+                <QrEvidenceResult
+                  result={qrResult}
+                  error={qrResultError}
+                  onClose={() => navigatePage("QR Scanner")}
+                />
+              ) : (
+                <QrScanner
+                  initialToken={pendingQrToken}
+                  onResolved={(result) => {
+                    setQrResult(result);
+                    setQrResultError("");
+                  }}
+                  onError={(message) => setQrResultError(message)}
+                  onRequireLogin={(token) => {
+                    setPendingQrToken(token);
+                    localStorage.removeItem("access_token");
+                    setUser(null);
+                    setIsLoggedIn(false);
+                  }}
+                />
+              )}
+            </div>
           ) : activePage === "Chain of Custody" && hasPermission(user, "custody.view") ? (
             <ChainOfCustody currentUser={user} />
           ) : activePage === "Access Requests" &&
