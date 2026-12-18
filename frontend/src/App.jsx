@@ -430,6 +430,7 @@ function App() {
   );
   const [qrResult, setQrResult] = useState(null);
   const [qrResultError, setQrResultError] = useState("");
+  const [custodyEvidenceFocus, setCustodyEvidenceFocus] = useState("");
   const [user, setUser] = useState(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
@@ -778,6 +779,10 @@ function App() {
                   result={qrResult}
                   error={qrResultError}
                   onClose={() => navigatePage("QR Scanner")}
+                  onOpenCustody={() => {
+                    setCustodyEvidenceFocus(qrResult.evidence_id);
+                    navigatePage("Chain of Custody");
+                  }}
                 />
               ) : (
                 <QrScanner
@@ -797,7 +802,10 @@ function App() {
               )}
             </div>
           ) : activePage === "Chain of Custody" && hasPermission(user, "custody.view") ? (
-            <ChainOfCustody currentUser={user} />
+            <ChainOfCustody
+              currentUser={user}
+              initialEvidenceId={custodyEvidenceFocus}
+            />
           ) : activePage === "Access Requests" &&
             hasAnyPermission(user, ["access_requests.create", "access_requests.review"]) ? (
             <AccessRequests currentUser={user} />

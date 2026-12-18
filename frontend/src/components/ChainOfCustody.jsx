@@ -76,7 +76,7 @@ const ACTION_STYLES = {
 };
 
 
-function ChainOfCustody({ currentUser }) {
+function ChainOfCustody({ currentUser, initialEvidenceId = "" }) {
   const [evidence, setEvidence] = useState([]);
   const [selectedEvidence, setSelectedEvidence] = useState("");
   const [custodyData, setCustodyData] = useState(null);
@@ -166,7 +166,11 @@ function ChainOfCustody({ currentUser }) {
           setSelectedEvidence((previous) =>
             previous && records.some((item) => item.evidence_id === previous)
               ? previous
-              : records[0].evidence_id
+              : initialEvidenceId && records.some(
+                    (item) => item.evidence_id === initialEvidenceId
+                  )
+                ? initialEvidenceId
+                : records[0].evidence_id
           );
         } else {
           setSelectedEvidence("");
@@ -188,7 +192,7 @@ function ChainOfCustody({ currentUser }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialEvidenceId]);
 
 
   // ---------------------------------------
